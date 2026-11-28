@@ -1,4 +1,6 @@
 import type { EpisodeSource, EpisodeSources, ProviderContext, ResolveOutcome } from './types';
+import type { ProviderRunReport } from './status';
+import { providerReport, sanitizeProviderError } from './status';
 import { getProvidersConfig } from '@/lib/config/providers.config';
 import { cacheGet, cacheSet, cacheKey, isDirectProviderSource } from './cache';
 import { providerLabel } from './bridge';
@@ -87,17 +89,17 @@ function timeoutFor(id: string): number {
   return Math.max(cfg.providerTimeoutMs, base + 500);
 }
 
-function enabledProviderIds(ctx: ProviderContext): string[] {
+function providerAvailability(ctx: ProviderContext): Array<{ id: string; available: boolean; reason?: string }> {
   const cfg = getProvidersConfig();
-  const ids: string[] = [];
-  if (cfg.bridges.kodik.url || (cfg.kodik.enabled && cfg.kodik.token)) ids.push('kodik');
-  if (cfg.bridges.multiplayer.url) ids.push('cvh', 'aniboom');
-  /* Без bridge CVH всё равно доступен напрямую по Shikimori id. Иначе на
-     Vercel/GitHub (нет 127.0.0.1-моста) новые тайтлы никогда не находились. */
-  else if (ctx.shikimoriId && process.env.CVH_DIRECT_DISCOVERY !== '0' && !ids.includes('cvh')) {
-    ids.push('cvh');
-  }
-  return ids;
+  const bridge = Boolean(cfg.bridges.multiplayer.url);
+  const kodik = Boolean(cfg.bridges.kodik.url || (cfg.kodik.enabled && cfg.kodik.token));
+  const cvh = bridge || Boolean(ctx.shikimoriId && process.env.CVH_DIRECT_DISCOVERY !== '0');
+  const kodikReason = !cfg.kodik.enabled ? 'provider_disabled' : !cfg.kodik.token ? 'token_missing' : 'bridge_not_configured';
+  return [
+    { id: 'kodik', available: kodik, ...(kodik ? {} : { reason: kodikReason }) },
+    { id: 'cvh', available: cvh, ...(cvh ? {} : { reason: ctx.shikimoriId ? 'provider_disabled' : 'no_shikimori_id' }) },
+    { id: 'aniboom', available: bridge, ...(bridge ? {} : { reason: 'bridge_not_configured' }) },
+  ];
 }
 
 /**
@@ -168,8 +170,9 @@ function shouldResolveProvider(
 async function runProviderQueries(
   ids: string[],
   ctx: ProviderContext,
-): Promise<Array<{ id: string; outcome: ResolveOutcome }>> {
+): Promise<Array<{ id: string; outcome: ResolveOutcome; durationMs: number }>> {
   return Promise.all(ids.map(async (id) => {
+    const started = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<ResolveOutcome>((resolve) => {
       timer = setTimeout(() => resolve({ sources: [], error: 'timeout' }), timeoutFor(id));
@@ -182,7 +185,7 @@ async function runProviderQueries(
         }) as ResolveOutcome),
         timeout,
       ]);
-      return { id, outcome };
+      return { id, outcome, durationMs: Date.now() - started };
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -253,7 +256,8 @@ export async function resolveEpisodeSources(
   }
 
   /* 2) Резолверы запускаются одновременно. Наличие Kodik в кэше не отключает CVH/AniBoom. */
-  const enabledIds = enabledProviderIds(ctx);
+  const availability = providerAvailability(ctx);
+  const enabledIds = availability.filter((item) => item.available).map((item) => item.id);
   const ids = enabledIds.filter((id) => shouldResolveProvider(id, key, base, ctx, forceLive));
 
   if (!ids.length && base) {
@@ -263,26 +267,37 @@ export async function resolveEpisodeSources(
       fromCache: true,
       cachedAt: base.cachedAt ?? Date.now(),
     }, ctx);
-    return withDemo(enriched, ctx);
+    /* Кэш не опрашивал провайдеров, но источники в нём уже есть: нельзя
+       показывать все статусы skipped, иначе found-vs-saved диагностика врёт. */
+    const reports: ProviderRunReport[] = availability.map((item) => {
+      if (!item.available) return { id: item.id, status: 'disabled', sources: 0, durationMs: 0, reason: item.reason };
+      const sources = enriched.sources.filter((source) => source.providerId === item.id && isDirectProviderSource(source)).length;
+      return sources > 0
+        ? { id: item.id, status: 'success', sources, durationMs: 0, reason: 'cache_hit' }
+        : { id: item.id, status: 'skipped', sources: 0, durationMs: 0, reason: 'cache_hit_no_sources' };
+    });
+    return withDemo({ ...enriched, providerReports: reports }, ctx);
   }
 
   const outcomes = await runProviderQueries(ids, ctx);
   const checks: Record<string, number> = { ...(base?.providerChecks ?? {}) };
   const errors: Record<string, string> = {};
+  const reportsById = new Map<string, ProviderRunReport>();
   const liveSources: EpisodeSource[] = [];
   let skip = base?.skip;
 
-  for (const { id, outcome } of outcomes) {
+  for (const { id, outcome, durationMs } of outcomes) {
     const providerSources = outcome.sources.filter((source) =>
       source.providerId === id && isDirectProviderSource(source),
     );
+    reportsById.set(id, providerReport(id, outcome, providerSources.length, durationMs));
     if (providerSources.length) {
       metrics.liveOk++;
       delete checks[id];
       if (!forceLive) providerRetryAfter.delete(providerRetryKey(key, id));
     } else {
       metrics.liveFail++;
-      if (outcome.error) errors[id] = outcome.error;
+      if (outcome.error) errors[id] = sanitizeProviderError(outcome.error);
       if (!forceLive) {
         const retryAt = Date.now() + (
           isTransientProviderError(outcome.error)
@@ -301,6 +316,18 @@ export async function resolveEpisodeSources(
   const merged = dedupe([...oldSources, ...liveSources]);
   const providersUsed = [...new Set(merged.filter(isDirectProviderSource).map((source) => source.providerId))];
 
+  const providerReports: ProviderRunReport[] = availability.map((item) => {
+    if (!item.available) return { id: item.id, status: 'disabled', sources: 0, durationMs: 0, reason: item.reason };
+    const queried = reportsById.get(item.id);
+    if (queried) return queried;
+    /* Провайдер не опрашивался (кэш/backoff), но его источники уже в merged.
+       Не показываем skipped, если источник реально есть. */
+    const cachedSources = merged.filter((source) => source.providerId === item.id && isDirectProviderSource(source)).length;
+    return cachedSources > 0
+      ? { id: item.id, status: 'success', sources: cachedSources, durationMs: 0, reason: 'cache_hit' }
+      : { id: item.id, status: 'skipped', sources: 0, durationMs: 0, reason: 'not_queried_cache_or_retry' };
+  });
+
   const result: EpisodeSources = {
     sources: merged,
     sourcesUsed: providersUsed,
@@ -311,6 +338,7 @@ export async function resolveEpisodeSources(
     skip,
     errors: Object.keys(errors).length ? errors : undefined,
     providerChecks: Object.keys(checks).length ? checks : undefined,
+    providerReports,
   };
 
   if (Object.keys(errors).length) {

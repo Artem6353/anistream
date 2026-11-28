@@ -1,15 +1,9 @@
 name: Sync titles to Supabase (каталог в БД)
 
-# Дефект, найденный финальным аудитом (docs/FINAL-QA-REPORT.md §4.1):
-# `public.titles` оказался ПУСТЫМ (0 строк) при 346k ссылок в episode_source_urls.
-# Скрипт `scripts/import-titles-to-db.mjs` существовал как «одноразовый ручной»,
-# поэтому после пересоздания проекта Supabase каталог в БД так и не появился:
-# сайт продолжал работать на файловом `lib/data/titles.json`, но всё, что живёт в
-# БД (флаг hidden, CATALOG_SOURCE=db, SQL-отчёты), молча деградировало.
-#
-# UPSERT идемпотентен (по AniList id), ничего не удаляет — поэтому безопасен и в
-# ручном режиме, и по расписанию: файл каталога остаётся источником правды,
-# БД догоняет.
+# Каталог в БД должен догонять lib/data/titles.json, но не перезаписывать все 8k
+# строк каждую неделю (инцидент 2026-11-22: Supabase 402 exceed_egress_quota).
+# Скрипт делает дельту по чекпоинту, сверяет count и пишет только new/changed.
+# По умолчанию — dry-run; запись только с --apply (scheduled job передаёт его сам).
 
 on:
   workflow_dispatch:
@@ -17,7 +11,7 @@ on:
       dry_run:
         description: 'Только показать, что будет записано (ничего не менять)'
         type: boolean
-        default: false
+        default: true
       limit:
         description: 'Ограничить число тайтлов (0 = весь каталог)'
         type: string
@@ -50,24 +44,52 @@ jobs:
 
       - run: npm ci --no-audit --no-fund
 
+      - name: Restore import checkpoint
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/import-titles-db-checkpoint.json
+          key: titles-db-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            titles-db-v1-
+
       - name: Import catalog to Supabase
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
-          LIMIT: ${{ inputs.limit || '0' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
+          LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '0' }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           if [ -z "${NEXT_PUBLIC_SUPABASE_URL:-}" ] || [ -z "${SUPABASE_SERVICE_KEY:-}" ]; then
-            echo "::warning::Supabase не настроен — импорт каталога пропущен."
-            exit 0
+            echo "::error::Supabase не настроен — импорт каталога не выполнен (это не success)."
+            exit 1
           fi
-          args=""
+          case "${LIMIT}" in
+            ''|*[!0-9]*) echo "::error::invalid limit: ${LIMIT}"; exit 2 ;;
+          esac
+          args="--apply"
           if [ "${DRY_RUN}" = "1" ]; then args="--dry-run"; fi
-          if [ "${LIMIT}" != "0" ]; then args="${args} --limit=${LIMIT}"; fi
-          node scripts/import-titles-to-db.mjs ${args}
-          # Сверка: сколько строк реально лежит в БД после импорта.
-          node scripts/import-titles-to-db.mjs --verify
+          if [ "${LIMIT}" != "0" ]; then args="$args --limit=${LIMIT}"; fi
+          node scripts/import-titles-to-db.mjs $args
+          # --apply сам сверяет count/id в конце; отдельный --verify перезаписал бы
+          # отчёт боевого прогона и потерял stats. Ручная сверка: --verify.
+
+      - name: Check import checkpoint
+        id: checkpoint
+        if: always()
+        run: |
+          if [ -f .cache/import-titles-db-checkpoint.json ]; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save import checkpoint
+        if: always() && steps.checkpoint.outputs.exists == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/import-titles-db-checkpoint.json
+          key: titles-db-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Automation summary
+        if: always()
+        run: node scripts/lib/automation-report.mjs --file .cache/import-titles-db-report.json | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Notify Telegram on failure
         if: failure()

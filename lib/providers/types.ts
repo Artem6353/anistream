@@ -1,4 +1,5 @@
 /** Доменные типы плеер-слоя (повторяют проверенную схему оригинала). */
+import type { ProviderRunReport } from './status';
 
 export interface StreamFile {
   quality: string;
@@ -45,6 +46,8 @@ export interface EpisodeSources {
   errors?: Record<string, string>;
   /** Timestamp (ms) until which a provider with no usable source should not be retried. */
   providerChecks?: Record<string, number>;
+  /** Честный статус каждого провайдера: success/no_match/disabled/... */
+  providerReports?: ProviderRunReport[];
 }
 
 export interface ProviderMeta {

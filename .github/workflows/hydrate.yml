@@ -277,6 +277,17 @@ jobs:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '0' }}
         run: |
           set -uo pipefail
+          for value in "${LIMIT:-0}" "${MAX_EPISODES:-0}" "${HYDRATE_EPISODE:-0}" "${SKIP_EPISODES_GREATER_THAN:-0}"; do
+            case "$value" in
+              ''|*[!0-9]*) echo "::error::invalid numeric hydrate input: $value"; exit 2 ;;
+            esac
+          done
+          case "${HYDRATE_CONCURRENCY:-}" in
+            ''|*[!0-9]*) echo "::error::invalid concurrency: ${HYDRATE_CONCURRENCY}"; exit 2 ;;
+          esac
+          if [ "$HYDRATE_CONCURRENCY" -lt 1 ] || [ "$HYDRATE_CONCURRENCY" -gt 32 ]; then
+            echo "::error::concurrency must be 1..32"; exit 2
+          fi
           mkdir -p .cache
           # `|| code=$?` обязателен: GitHub запускает шаг как `bash -e`, поэтому
           # голый вызов с exit 2/130 уронил бы шаг до разбора кода выхода.
@@ -284,15 +295,17 @@ jobs:
           # 93 минуты: скрипт останавливается сам на 90-й и успевает сохранить state;
           # timeout — страховка от зависшего fetch, чтобы job не потерял кэш чекпоинта.
           timeout --signal=INT --kill-after=60s 5580 node scripts/hydrate-embeds.mjs || code=$?
-          # 2 = ни одного источника (bridge/upstream недоступны) — это не поломка кода,
-          # 124/130 = прогон прерван по таймауту/сигналу. Не красим CI, но и не прячем.
+          # 2 = ни одного источника (bridge/upstream/токены). Это НЕ success:
+          # зелёный job снова скрыл бы, что полезной работы нет.
           if [ "$code" = "2" ]; then
-            echo "::warning::Hydrate не нашёл ни одного источника (bridge/upstream). См. .cache/bridge-*.log"
-            exit 0
+            echo "::error::Hydrate не нашёл ни одного источника (bridge/upstream). См. .cache/bridge-*.log"
+            exit 2
           fi
+          # 124/130/137 = прервано по таймауту/сигналу. State сохранён, но прогон
+          # неполный; job не должен выглядеть как полностью успешный.
           if [ "$code" = "130" ] || [ "$code" = "124" ] || [ "$code" = "137" ]; then
             echo "::warning::Hydrate остановлен по мягкому лимиту (состояние сохранено, следующий прогон продолжит)."
-            exit 0
+            exit 1
           fi
           exit "$code"
 
@@ -307,10 +320,11 @@ jobs:
                 const r = require("./.cache/hydrate-report.json");
                 console.log("| metric | value |");
                 console.log("|---|---|");
-                for (const k of ["catalogTitles","plannedEpisodes","completedEpisodes","resolvedEpisodes","unresolvedEpisodes","requestErrors","durationSeconds","throughputEpsPerSec","inventorySource"]) {
+                for (const k of ["status","usefulWork","catalogTitles","plannedEpisodes","completedEpisodes","processedEpisodes","resolvedEpisodes","savedEpisodes","insertedEpisodes","alreadyExistsEpisodes","unresolvedEpisodes","unmappedFound","requestErrors","providerErrors","providerDisabled","noMatchChecks","durationSeconds","throughputEpsPerSec","inventorySource"]) {
                   if (r[k] !== undefined) console.log(`| ${k} | ${r[k]} |`);
                 }
-                if (r.providerCounts) console.log(`| providers | ${JSON.stringify(r.providerCounts)} |`);
+                if (r.providerStatusCounts) console.log(`| providerStatusCounts | ${JSON.stringify(r.providerStatusCounts)} |`);
+                if (r.providerDiagnostics) console.log(`| providerDiagnostics | ${JSON.stringify(r.providerDiagnostics)} |`);
               '
             else
               echo "_Отчёт не сформирован — hydrate не дошёл до конца._"
@@ -318,6 +332,10 @@ jobs:
             echo ""
             echo "Логи: \`.cache/app.log\`, \`.cache/bridge-*.log\` (в артефактах ниже)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Automation summary
+        if: always()
+        run: node scripts/lib/automation-report.mjs --file .cache/hydrate-report.json | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload reports
         if: always()
