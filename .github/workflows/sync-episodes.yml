@@ -2,6 +2,10 @@ name: Sync episodes (номера, даты, названия → Supabase)
 
 # Аудит 2026-10 (ТЗ 1.3): данные серий живут в таблице `episodes`, а не в titles.json.
 # Онгоинги — каждые 6 часов (даты устаревают быстрее всего), полный проход — раз в сутки.
+#
+# ВАЖНО: режим определяется по github.event.schedule, а не по часу раннера.
+# GitHub может задержать cron на часы; запуск 03:40 в 07:10 всё равно остаётся full.
+# Чекпоинт версии 2 привязан к mode + логическому циклу (последний слот cron).
 on:
   schedule:
     - cron: "15 */6 * * *" # онгоинги каждые 6 часов
@@ -32,8 +36,6 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    # Полный проход — это ~6500 тайтлов батчами по 50 + постраничные дозапросы длинных
-    # онгоингов; закладываем запас. Cron-прогон прерывается по чекпоинту и продолжается.
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
@@ -44,38 +46,82 @@ jobs:
         with:
           node-version: 20
 
-      - uses: actions/cache@v4
+      - name: Resolve mode and logical cycle
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          DISPATCH_MODE: ${{ inputs.mode }}
+          CREATED_AT: ${{ github.event.created_at }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          node scripts/lib/automation-schedule.mjs \
+            --workflow sync-episodes \
+            --event "$EVENT_NAME" \
+            --schedule "$SCHEDULE" \
+            --dispatch-mode "$DISPATCH_MODE" \
+            --created-at "${CREATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+            --run-id "$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Restore episode checkpoint
+        uses: actions/cache/restore@v4
         with:
-          # Чекпоинт между прогонами: полный проход не начинает каждый раз с нуля.
-          path: .cache/sync-episodes-checkpoint.json
-          key: sync-episodes-${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'cron' }}-${{ github.run_id }}
+          path: .cache/sync-episodes-${{ steps.mode.outputs.mode }}-checkpoint.json
+          key: sync-episodes-v2-${{ steps.mode.outputs.mode }}-${{ steps.mode.outputs.cycle }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            sync-episodes-${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'cron' }}-
-            sync-episodes-
+            sync-episodes-v2-${{ steps.mode.outputs.mode }}-${{ steps.mode.outputs.cycle }}-
+            sync-episodes-v2-${{ steps.mode.outputs.mode }}-
 
       - name: sync episodes
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           SHIKIMORI_USER_AGENT: ${{ secrets.SHIKIMORI_USER_AGENT }}
-          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || '' }}
+          MODE: ${{ steps.mode.outputs.mode }}
+          CYCLE_KEY: ${{ steps.mode.outputs.cycle }}
+          CHECKPOINT_FILE: .cache/sync-episodes-${{ steps.mode.outputs.mode }}-checkpoint.json
+          # Жёсткие потолки запросов на прогон: защита от бесконечного цикла
+          # при массовых 429/5xx. Полный проход укладывается в эти лимиты.
+          ANILIST_MAX_REQUESTS: '2000'
+          SHIKI_MAX_REQUESTS: '12000'
+          JIKAN_MAX_REQUESTS: '600'
+          # Мягкий дедлайн: остановиться и сохранить чекпоинт до job timeout (350 мин).
+          SYNC_MAX_MINUTES: '320'
           LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '0' }}
           EPISODE_TITLES: ${{ github.event_name == 'workflow_dispatch' && inputs.titles && 'jikan' || '' }}
         run: |
           set -euo pipefail
-          # cron «15 */6» → онгоинги; cron «40 3» → полный проход (resumable).
-          if [ -n "$MODE" ]; then
-            mode="$MODE"
-          elif [ "$(date -u +%-H)" = "3" ]; then
-            mode="full"
-          else
-            mode="ongoing"
-          fi
-          echo "режим: $mode (лимит: ${LIMIT:-0})"
-          ARGS="--mode $mode"
+          echo "режим: $MODE · цикл: $CYCLE_KEY (лимит: ${LIMIT:-0})"
+          case "${LIMIT:-0}" in
+            ''|*[!0-9]*) echo "::error::invalid limit: ${LIMIT}"; exit 2 ;;
+          esac
+          ARGS="--mode $MODE --cycle $CYCLE_KEY"
           if [ "${LIMIT:-0}" != "0" ]; then ARGS="$ARGS --limit $LIMIT"; fi
           node scripts/sync-episodes.mjs $ARGS
 
+      - name: Check episode checkpoint
+        id: checkpoint
+        if: always()
+        env:
+          CHECKPOINT_FILE: .cache/sync-episodes-${{ steps.mode.outputs.mode }}-checkpoint.json
+        run: |
+          if [ -f "$CHECKPOINT_FILE" ]; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save episode checkpoint
+        if: always() && steps.checkpoint.outputs.exists == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/sync-episodes-${{ steps.mode.outputs.mode }}-checkpoint.json
+          key: sync-episodes-v2-${{ steps.mode.outputs.mode }}-${{ steps.mode.outputs.cycle }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: coverage report
         if: always()
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+          CYCLE_KEY: ${{ steps.mode.outputs.cycle }}
+          CHECKPOINT_FILE: .cache/sync-episodes-${{ steps.mode.outputs.mode }}-checkpoint.json
         run: node scripts/sync-episodes.mjs --report || true
+
+      - name: Automation summary
+        if: always()
+        run: node scripts/lib/automation-report.mjs --file .cache/sync-episodes-report.json | tee -a "$GITHUB_STEP_SUMMARY"

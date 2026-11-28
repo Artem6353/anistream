@@ -31,6 +31,7 @@ import {
   shouldSkipTask,
   taskKey,
 } from './lib/hydrate-plan.mjs';
+import { aggregateProviderReports, persistenceStatus, redact, reportsFromResponse } from './lib/hydrate-report.mjs';
 
 const BASE = (process.env.BASE ?? 'http://localhost:3000').replace(/\/$/, '');
 /* Аудит (P2-9): `?live=1` (обход кэша) требует админ-cookie или сервисного
@@ -193,6 +194,76 @@ async function readDbCacheInventory(titles) {
   return { bySlug, directEpisodeCount };
 }
 
+/**
+ * Проверяет, что найденные ссылки реально дошли до Supabase. Раньше hydrate
+ * считал resolved по ответу API и не замечал, что cacheSet упал/не сохранил:
+ * «нашли 65» выглядело как успех, хотя в БД могло не быть ничего.
+ */
+async function verifyPersistence(foundTasks) {
+  if (!foundTasks.length) {
+    return persistenceStatus({ available: dbInventoryAvailable(), found: 0, saved: 0, checked: 0 });
+  }
+  if (!dbInventoryAvailable()) {
+    return persistenceStatus({ available: false, found: foundTasks.length, saved: 0, checked: 0 });
+  }
+  const byAnime = new Map();
+  for (const task of foundTasks) {
+    const episodes = byAnime.get(task.animeId) ?? new Set();
+    episodes.add(task.episode);
+    byAnime.set(task.animeId, episodes);
+  }
+  const urlSaved = new Set();
+  const foundProviders = new Map();
+  for (const task of foundTasks) {
+    const key = Number(task.animeId) + ':' + Number(task.episode);
+    const set = foundProviders.get(key) ?? new Set();
+    for (const provider of task.providers ?? []) set.add(String(provider));
+    foundProviders.set(key, set);
+  }
+  try {
+    /* Один тайтл за запрос и не больше 200 серий: длинные онгоинги иначе
+       раздувают URL PostgREST за пределы, и проверка ложно падает. */
+    for (const [animeId, episodes] of byAnime) {
+      const list = [...episodes];
+      for (let i = 0; i < list.length; i += 200) {
+        const episodeFilter = 'in.(' + list.slice(i, i + 200).join(',') + ')';
+        const headers = { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY };
+        const urlsRes = await fetch(
+          SUPA_URL + '/rest/v1/episode_source_urls?status=eq.ok&anime_id=eq.' + animeId +
+            '&episode=' + episodeFilter + '&select=anime_id,episode,provider',
+          { headers, signal: AbortSignal.timeout(60_000) },
+        );
+        if (!urlsRes.ok) throw new Error('episode_source_urls HTTP ' + urlsRes.status);
+        const urlRows = await urlsRes.json();
+        for (const row of Array.isArray(urlRows) ? urlRows : []) {
+          if (Number(row?.anime_id) !== Number(animeId)) continue;
+          const key = Number(row.anime_id) + ':' + Number(row.episode);
+          if (foundProviders.get(key)?.has(String(row.provider))) urlSaved.add(key);
+        }
+      }
+    }
+    let saved = 0;
+    let inserted = 0;
+    let alreadyExists = 0;
+    for (const task of foundTasks) {
+      /* Только конкретная серия в episode_source_urls доказывает сохранение.
+         Шапка episode_sources по тайтлу могла существовать от другой серии. */
+      if (!urlSaved.has(Number(task.animeId) + ':' + Number(task.episode))) continue;
+      saved++;
+      if (task.preexisting) alreadyExists++;
+      else inserted++;
+    }
+    return {
+      ...persistenceStatus({ available: true, found: foundTasks.length, saved, checked: foundTasks.length }),
+      inserted,
+      alreadyExists,
+      savedKeys: [...urlSaved],
+    };
+  } catch (error) {
+    return persistenceStatus({ available: true, found: foundTasks.length, saved: 0, checked: 0, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 /** Легаси-инвентарь из JSON-файла (self-hosted без Supabase). Файл больше не в git. */
 function readLocalCacheInventory(titles) {
   const store = JSON.parse(readFileSync(cacheFile, 'utf8'));
@@ -311,6 +382,8 @@ if (NEEDS_APP && !health.ok) {
 
 mkdirSync('.cache', { recursive: true });
 const allTitles = JSON.parse(readFileSync('lib/data/titles.json', 'utf8'));
+const animeIdBySlug = new Map();
+for (const title of allTitles) if (title?.slug && title?.anilistId) animeIdBySlug.set(String(title.slug), Number(title.anilistId));
 /* Фильтры и граница серий — в scripts/lib/hydrate-plan.mjs (покрыто тестами).
    Граница = число ВЫШЕДШИХ серий: у тайтлов с `episodes: null` (в т.ч. one-piece)
    иначе проверялась бы только первая серия. */
@@ -631,12 +704,25 @@ if (inventoryErrors > 0) {
 if (DRY_RUN) {
   console.log('DRY RUN: provider resolution was not started.');
   console.log('Sample: ' + tasks.slice(0, 12).map((task) => task.slug + ':' + task.episode).join(', '));
+  writeFileSync('.cache/hydrate-report.json', JSON.stringify({
+    ...planSummary,
+    status: 'dry_run',
+    usefulWork: false,
+    completedEpisodes: 0,
+    plannedEpisodes: tasks.length,
+    processedEpisodes: 0,
+    resolvedEpisodes: 0,
+    savedEpisodes: 0,
+    persistence: { status: 'skipped', checked: 0, saved: 0 },
+    note: 'Dry-run: provider resolution and persistence were not started.',
+  }, null, 2));
 } else {
   let done = 0;
   let resolved = 0;
   let noSource = 0;
   let requestErrors = 0;
   let sourcesFound = 0;
+  let unmappedFound = 0;
   const providerCounts = {};
   const failures = [];
   const queue = [...tasks];
@@ -656,6 +742,8 @@ if (DRY_RUN) {
   process.on('SIGINT', () => onSignal('SIGINT'));
   process.on('SIGTERM', () => onSignal('SIGTERM'));
 
+  const taskReports = [];
+  const foundTasks = [];
   async function resolveTask(task) {
     const url = BASE + '/api/providers/' + encodeURIComponent(task.slug) + '/' + task.episode + '?live=1';
     const backfillToken = BACKFILL_TOKEN();
@@ -668,7 +756,7 @@ if (DRY_RUN) {
         slug: task.slug,
         episode: task.episode,
         kind: 'request-error',
-        error: result.error,
+        error: redact(result.error),
       });
       return;
     }
@@ -683,14 +771,29 @@ if (DRY_RUN) {
         !source.synthesized &&
         !/:s\d+$/.test(String(source.id ?? '')),
       );
+    const providerReports = reportsFromResponse(result.body);
+    taskReports.push({ slug: task.slug, episode: task.episode, reports: providerReports });
     if (directSources.length) {
       resolved++;
       sourcesFound += directSources.length;
-      markTask(state, key, 'ok', Date.now());
+      /* Не подтверждаем «ok» до проверки Supabase: источник мог не сохраниться.
+         «err» заставит следующий прогон повторить задачу после retry-окна. */
+      markTask(state, key, 'err', Date.now());
+      const providers = new Set();
       for (const source of directSources) {
         const provider = String(source.providerId ?? 'unknown');
+        providers.add(provider);
         providerCounts[provider] = (providerCounts[provider] ?? 0) + 1;
       }
+      const animeId = animeIdBySlug.get(String(task.slug));
+      if (!animeId) unmappedFound++;
+      if (animeId) foundTasks.push({
+        slug: task.slug,
+        episode: task.episode,
+        animeId,
+        providers: [...providers],
+        preexisting: availability.get(task.slug)?.[task.episode] === 'cache',
+      });
     } else {
       noSource++;
       markTask(state, key, 'none', Date.now());
@@ -698,7 +801,8 @@ if (DRY_RUN) {
         slug: task.slug,
         episode: task.episode,
         kind: 'no-direct-source',
-        providerErrors: result.body.errors ?? {},
+        providerErrors: Object.fromEntries(Object.entries(result.body.errors ?? {}).map(([id, error]) => [id, redact(error)])),
+        providerStatuses: providerReports.map((report) => report.id + ':' + report.status),
       });
     }
   }
@@ -720,7 +824,7 @@ if (DRY_RUN) {
           slug: task.slug,
           episode: task.episode,
           kind: 'request-error',
-          error: String(error),
+          error: redact(error),
         });
       }
       done++;
@@ -757,19 +861,67 @@ if (DRY_RUN) {
   }
 
   const durationSeconds = Math.round((Date.now() - startedAt) / 1000);
+  const providerDiagnostics = aggregateProviderReports(taskReports);
+  const providerStatusCounts = providerDiagnostics.statusCounts;
+  const providerErrors = ['error', 'timeout', 'rate_limited', 'unavailable'].reduce(
+    (sum, status) => sum + Number(providerStatusCounts[status] ?? 0),
+    0,
+  );
+  const persistence = await verifyPersistence(foundTasks);
+  const savedKeys = new Set(persistence.savedKeys ?? []);
+  const stateNow = Date.now();
+  for (const task of foundTasks) {
+    const key = taskKey(task.slug, task.episode);
+    const saved = savedKeys.has(Number(task.animeId) + ':' + Number(task.episode));
+    markTask(state, key, saved ? 'ok' : 'err', stateNow);
+  }
+  saveStateFile(STATE_FILE, pruneState(state, stateNow));
+  const persistenceForReport = { ...persistence };
+  delete persistenceForReport.savedKeys;
+  const interrupted = stopping || done < tasks.length;
+  const status = interrupted
+    ? 'interrupted'
+    : tasks.length === 0
+      ? 'complete'
+      : persistence.status === 'failed' || unmappedFound > 0 || (requestErrors > 0 && resolved === 0)
+        ? 'failed'
+        : resolved === 0
+          ? providerErrors > 0
+            ? 'failed'
+            : providerStatusCounts.disabled > 0
+              ? 'disabled'
+              : 'no_work'
+          : persistence.status === 'partial' || requestErrors > 0 || providerErrors > 0 || persistence.status === 'unverified'
+            ? 'partial'
+            : 'success';
   const report = {
     ...planSummary,
     generatedAt: new Date().toISOString(),
     dryRun: false,
-    interrupted: stopping || done < tasks.length,
+    status,
+    usefulWork: persistence.saved > 0,
+    interrupted,
     completedEpisodes: done,
     plannedEpisodes: tasks.length,
+    processedEpisodes: done,
     resolvedEpisodes: resolved,
     unresolvedEpisodes: noSource,
     requestErrors,
+    providerErrors,
+    unmappedFound,
+    providerDisabled: providerStatusCounts.disabled,
+    noMatchChecks: providerStatusCounts.no_match,
     directSourcesFound: sourcesFound,
+    savedEpisodes: persistence.saved,
+    insertedEpisodes: persistence.inserted ?? null,
+    alreadyExistsEpisodes: persistence.alreadyExists ?? null,
+    insertedApproximate: inventoryErrors > 0 || foundTasks.some((task) => !availability.has(task.slug)),
+    persistence: persistenceForReport,
     providerCounts,
+    providerStatusCounts,
+    providerDiagnostics: providerDiagnostics.byProvider,
     durationSeconds,
+    elapsedSeconds: durationSeconds,
     throughputEpsPerSec: durationSeconds > 0 ? Number((done / durationSeconds).toFixed(2)) : null,
     unresolvedSample: failures.slice(0, 100),
     unresolvedTruncated: Math.max(0, failures.length - 100),
@@ -784,10 +936,15 @@ if (DRY_RUN) {
 
   if (report.interrupted) {
     process.exitCode = 130;
-  } else if (tasks.length > 0 && resolved === 0) {
+  } else if (status === 'failed' || status === 'partial') {
+    if (persistence.status === 'failed' || persistence.status === 'partial' || persistence.status === 'unverified') {
+      console.error('Found sources were not fully persisted: ' + JSON.stringify(persistenceForReport));
+    }
+    if (requestErrors > 0) console.error('Hydrate had request errors: ' + requestErrors);
+    if (providerErrors > 0) console.error('Provider errors/timeouts/rate-limits: ' + providerErrors);
+    process.exitCode = 1;
+  } else if (status === 'disabled' || status === 'no_work') {
     console.error('No direct source was found. Check bridge health, provider tokens and upstream access.');
     process.exitCode = 2;
-  } else if (requestErrors > 0) {
-    process.exitCode = 1;
   }
 }

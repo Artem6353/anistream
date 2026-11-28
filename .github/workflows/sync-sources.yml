@@ -3,12 +3,15 @@ name: Sync video sources (Kodik → Supabase)
 # Аудит 2026-10 (ТЗ 1.6.5): источники видео собирает воркер ВНЕ Vercel
 # (GitHub Actions с секретом или VPS). На Vercel локальных bridge нет, а Kodik
 # с дата-центр IP отвечает 401 — поэтому рантайм читает только таблицу episode_sources.
+#
+# Режим определяется по github.event.schedule; задержка cron не превращает
+# weekly bulk в title-проход (и наоборот).
 on:
   schedule:
-    # Онгоинги — каждые 6 часов. TTL чекпоинта (SYNC_TITLE_TTL_MINUTES) заставляет
-    # перепроверять те же тайтлы после выхода новой серии, а не навсегда их пропускать.
+    # Онгоинги — каждые 6 часов. TTL чекпоинта заставляет перепроверять тайтлы
+    # после выхода новой серии, а не пропускать их навсегда.
     - cron: "35 */6 * * *"
-    # Остальной каталог — раз в неделю bulk-проходом по /list (дешевле, чем 8000 /search).
+    # Остальной каталог — раз в неделю bulk-проходом по /list.
     - cron: "30 2 * * 0"
   workflow_dispatch:
     inputs:
@@ -50,50 +53,84 @@ jobs:
         with:
           node-version: 20
 
-      - uses: actions/cache@v4
+      - name: Resolve mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          DISPATCH_MODE: ${{ inputs.mode }}
+          CREATED_AT: ${{ github.event.created_at }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          node scripts/lib/automation-schedule.mjs \
+            --workflow sync-sources \
+            --event "$EVENT_NAME" \
+            --schedule "$SCHEDULE" \
+            --dispatch-mode "$DISPATCH_MODE" \
+            --created-at "${CREATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+            --run-id "$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Restore sync-sources checkpoint
+        uses: actions/cache/restore@v4
         with:
           path: .cache/sync-sources-checkpoint.json
-          key: sync-sources-${{ github.run_id }}
-          restore-keys: sync-sources-
+          key: sync-sources-v2-${{ steps.mode.outputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            sync-sources-v2-${{ steps.mode.outputs.mode }}-
 
       - name: sync sources
         env:
-          # Секреты: KODIK_TOKEN (собственный токен разработчика Kodik),
-          # NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_KEY.
+          # Секреты: KODIK_TOKEN, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_KEY.
           KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
           KODIK_API_BASE_URL: ${{ secrets.KODIK_API_BASE_URL }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || '' }}
+          MODE: ${{ steps.mode.outputs.mode }}
           SCOPE: ${{ github.event_name == 'workflow_dispatch' && inputs.scope || '' }}
           SYNC_TITLE_TTL_MINUTES: '360'
           SLUG_ARG: ${{ github.event_name == 'workflow_dispatch' && inputs.slug || '' }}
           LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '0' }}
         run: |
           set -uo pipefail
-          # cron «35 */6» → онгоинги точечно; воскресный «30 2» → bulk по всему каталогу.
-          if [ -n "$MODE" ]; then mode="$MODE"; elif [ "$(date -u +%u)" = "7" ] && [ "$(date -u +%-H)" = "2" ]; then mode="bulk"; else mode="title"; fi
-          ARGS="--mode $mode"
-          # bulk всегда идёт по всему каталогу: иначе недельный проход никогда не
-          # увидит завершённые тайтлы, а SCOPE=ongoing остался бы от title-режима.
-          if [ "$mode" = "bulk" ]; then SCOPE=""; fi
-          if [ -z "$SCOPE" ] && [ "$mode" = "title" ]; then SCOPE="ongoing"; fi
+          case "${LIMIT:-0}" in
+            ''|*[!0-9]*) echo "::error::invalid limit: ${LIMIT}"; exit 2 ;;
+          esac
+          case "${SLUG_ARG:-}" in
+            *[!A-Za-z0-9._-]*) echo "::error::invalid slug"; exit 2 ;;
+          esac
+          if [ "$MODE" = "bulk" ]; then SCOPE=""; fi
+          if [ -z "$SCOPE" ] && [ "$MODE" = "title" ]; then SCOPE="ongoing"; fi
           [ -n "$SCOPE" ] && export SCOPE
+          ARGS="--mode $MODE"
           [ -n "$SLUG_ARG" ] && ARGS="$ARGS --slug $SLUG_ARG"
           [ "${LIMIT:-0}" != "0" ] && ARGS="$ARGS --limit $LIMIT"
-          echo "режим: $mode scope=${SCOPE:-all} $ARGS"
-          # `|| code=$?`: GitHub запускает шаг как `bash -e`, поэтому голый вызов
-          # ронял шаг на exit 2 (нет токена) — обработка ниже просто не выполнялась,
-          # и расписание каждый день было красным.
+          echo "режим: $MODE scope=${SCOPE:-all} $ARGS"
           code=0
           node scripts/sync-sources.mjs $ARGS || code=$?
-          # 2 = «нет токена/БД» — не авария, а не сконфигурировано.
+          # 2 = отсутствие токена/БД. Это НЕ success: job должен быть красным,
+          # иначе «зелёный» прогон снова скрывает, что работа не сделана.
           if [ "$code" = "2" ]; then
-            echo "::warning::KODIK_TOKEN или SUPABASE_SERVICE_KEY не заданы — источники не синхронизированы."
-            exit 0
+            echo "::error::KODIK_TOKEN или SUPABASE_SERVICE_KEY не заданы — источники не синхронизированы (disabled)."
           fi
           exit $code
+
+      - name: Check sync-sources checkpoint
+        id: checkpoint
+        if: always()
+        run: |
+          if [ -f .cache/sync-sources-checkpoint.json ]; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save sync-sources checkpoint
+        if: always() && steps.checkpoint.outputs.exists == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/sync-sources-checkpoint.json
+          key: sync-sources-v2-${{ steps.mode.outputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: report
         if: always()
         run: node scripts/sync-sources.mjs --report || true
+
+      - name: Automation summary
+        if: always()
+        run: node scripts/lib/automation-report.mjs --file .cache/sync-sources-report.json | tee -a "$GITHUB_STEP_SUMMARY"
