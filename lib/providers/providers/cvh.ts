@@ -25,9 +25,13 @@ export async function resolveCvh(ctx: ProviderContext): Promise<ResolveOutcome> 
      cdn-iframe совпадает с Shikimori id, поэтому плейлист можно получить
      напрямую. Это спасает автоматический поиск новых тайтлов с дата-центр IP. */
   const direct = await discoverCvhSources(ctx);
-  if (direct.length) return { sources: direct };
+  if (direct.sources.length) return { sources: direct.sources };
+
+  const diagnostics = [direct.error, bridgeError].filter((value): value is string => Boolean(value));
   return {
     sources: [],
-    error: bridgeError ?? (cfg.bridges.multiplayer.url ? 'CVH: источники не найдены' : 'multi-player bridge не настроен'),
+    error: diagnostics.length
+      ? diagnostics.join('; ')
+      : (cfg.bridges.multiplayer.url ? 'CVH: источники не найдены' : 'multi-player bridge не настроен'),
   };
 }
