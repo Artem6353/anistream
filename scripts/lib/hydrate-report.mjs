@@ -16,7 +16,7 @@ export function classifyProviderError(error) {
   if (/timeout|timed out|abort/i.test(text)) return 'timeout';
   if (/429|rate.?limit|too many requests/i.test(text)) return 'rate_limited';
   if (/token.*(?:missing|not set|not configured|absent|required)|no token|token_missing|не задан/i.test(text)) return 'disabled';
-  if (/401|403|unauthori[sz]ed|forbidden|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection|dns|name resolution|ssl|tls|socket|network|proxy|upstream|bridge offline|search (?:failed|incomplete|unavailable)|lookup incomplete|health HTTP|HTTP 5\\d\\d/i.test(text)) return 'unavailable';
+  if (/401|403|unauthori[sz]ed|forbidden|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection|dns|name resolution|ssl|tls|socket|network|proxy|upstream|bridge offline|search (?:failed|incomplete|unavailable)|lookup incomplete|health HTTP|HTTP 5\d\d/i.test(text)) return 'unavailable';
   if (/not found|no voices|no sources|no source|no material|no episodes|ambiguous|mismatch|не найден|нет источник|нет ссылок|нет голосов/i.test(text)) return 'no_match';
   return 'error';
 }
