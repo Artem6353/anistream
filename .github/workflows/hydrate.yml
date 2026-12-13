@@ -3,7 +3,7 @@ name: Hydrate missing episodes (scheduled)
 # Автодобор источников серий каждые 6 часов (ТЗ: расписание + ручной запуск).
 #
 # Что делает прогон:
-#   1. поднимает единый AnimeParsers / AnimeGO bridge для Kodik, CVH и AniBoom на 127.0.0.1;
+#   1. поднимает отдельный Kodik bridge и AnimeGO multi-player bridge на 127.0.0.1;
 #   2. собирает прод-сборку Next.js и стартует её (bridge доступен только из того же
 #      процесса/хоста, поэтому hydrate идёт по http://127.0.0.1:3000);
 #   3. запускает `npm run hydrate` — он ищет серии без источника и пишет найденное
@@ -19,7 +19,7 @@ name: Hydrate missing episodes (scheduled)
 #   • Actions → «Hydrate missing episodes (scheduled)» → Run workflow (workflow_dispatch),
 #     поставьте dry_run=true и limit=5 — прогон завершится за пару минут;
 #   • логи: тот же экран → выберите запуск → job `hydrate` → шаги
-#     «Preflight», «Start bridges», «Wait for app», «Hydrate episodes»;
+#     «Preflight», «Start AnimeParsers bridges», «Wait for app», «Hydrate episodes»;
 #   • итоговые цифры печатаются строкой `Hydrator finished: direct=…/…` и сохраняются
 #     в отчёте запуска `provider_hydration_runs` в staging Supabase;
 #   • расписание: `gh run list --workflow=hydrate.yml --limit 5` (или вкладка Actions).
@@ -82,6 +82,7 @@ env:
   # Bridge отвечает за 4–20 секунд под очередью; прежние 6.5 с давали timeout
   # на каждой серии и «direct=0» во всех прогонах. 30 с — с запасом на очередь.
   PROVIDER_TIMEOUT_MS: '30000'
+  KODIK_BRIDGE_TIMEOUT_MS: '30000'
   MULTIPLAYER_BRIDGE_TIMEOUT_MS: '30000'
 
 jobs:
@@ -149,10 +150,12 @@ jobs:
           HYDRATE_INVENTORY_SOURCE: db
         run: node scripts/lib/persist-hydration-run.mjs start
 
-      - name: Start AnimeParsers multi-player bridge
+      - name: Start AnimeParsers bridges
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         env:
           PYTHONUNBUFFERED: '1'
+          KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
+          KODIK_API_BASE_URL: ${{ secrets.KODIK_API_BASE_URL }}
         run: |
           set -euo pipefail
           mkdir -p .cache
@@ -161,21 +164,36 @@ jobs:
           echo "::add-mask::${BRIDGE_TOKEN}"
           {
             echo "BRIDGE_TOKEN=${BRIDGE_TOKEN}"
+            echo "KODIK_BRIDGE_URL=http://127.0.0.1:8765"
             echo "MULTIPLAYER_BRIDGE_URL=http://127.0.0.1:8766"
           } >> "$GITHUB_ENV"
 
-          MULTIPLAYER_BRIDGE_PORT=8766 nohup python -u bridges/multi_player_bridge.py > .cache/bridge-multiplayer.log 2>&1 &
+          # AniNova has two separate bridge contracts:
+          # KodikParser listens on 8765; AnimeGO/CVH/AniBoom listens on 8766.
+          KODIK_BRIDGE_PORT=8765 PYTHONUNBUFFERED=1 nohup python -u bridges/kodik_bridge.py > .cache/bridge-kodik.log 2>&1 &
+          MULTIPLAYER_BRIDGE_PORT=8766 PYTHONUNBUFFERED=1 nohup python -u bridges/multi_player_bridge.py > .cache/bridge-multiplayer.log 2>&1 &
 
-          for i in $(seq 1 30); do
-            if curl -fsS --max-time 2 -H "Authorization: Bearer ${BRIDGE_TOKEN}" http://127.0.0.1:8766/health >/dev/null; then
-              echo "AnimeParsers bridge up (Kodik/CVH/AniBoom)";
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "::error::AnimeParsers bridge did not respond to /health within 60s."
-          tail -30 .cache/bridge-multiplayer.log || true
-          exit 1
+          wait_for_bridge() {
+            local name="$1" port="$2" log_file="$3" health_file="$4"
+            for i in $(seq 1 30); do
+              if curl -fsS --max-time 2 -H "Authorization: Bearer ${BRIDGE_TOKEN}" "http://127.0.0.1:${port}/health" > "$health_file"; then
+                echo "${name} bridge HTTP endpoint responded:"
+                cat "$health_file"
+                echo
+                return 0
+              fi
+              sleep 2
+            done
+            echo "::error::${name} bridge did not respond on port ${port} within 60s."
+            tail -80 "$log_file" || true
+            return 1
+          }
+
+          # HTTP liveness is required here. The JSON "ok" flag may be false when
+          # an upstream token is unavailable; the app's health-gate records that
+          # as provider-unavailable and continues with independent fallbacks.
+          wait_for_bridge "Kodik" 8765 .cache/bridge-kodik.log .cache/kodik-health.json
+          wait_for_bridge "AnimeGO multi-player" 8766 .cache/bridge-multiplayer.log .cache/multiplayer-health.json
 
 
 
@@ -323,6 +341,49 @@ jobs:
         if: always()
         run: node scripts/lib/automation-report.mjs --file .cache/hydrate-report.json | tee -a "$GITHUB_STEP_SUMMARY"
 
+
+      - name: Redact diagnostics before upload
+        if: always()
+        env:
+          BACKFILL_TOKEN: ${{ secrets.BACKFILL_TOKEN }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
+          TG_TOKEN: ${{ secrets.TG_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const secretNames = ['BACKFILL_TOKEN', 'SUPABASE_SERVICE_KEY', 'KODIK_TOKEN', 'BRIDGE_TOKEN', 'TG_TOKEN', 'DISCORD_WEBHOOK'];
+          const secrets = secretNames.map((name) => process.env[name]).filter((value) => value && value.length >= 6);
+          const directory = '.cache';
+          if (!fs.existsSync(directory)) process.exit(0);
+          for (const name of fs.readdirSync(directory)) {
+            if (!/\.(?:log|json)$/i.test(name)) continue;
+            const file = path.join(directory, name);
+            let content;
+            try { content = fs.readFileSync(file, 'utf8'); } catch { continue; }
+            for (const secret of secrets) content = content.split(secret).join('[REDACTED]');
+            content = content
+              .replace(/([?&](?:token|key|apikey|access_token|secret)=)[^&\\s]+/gi, '$1[REDACTED]')
+              .replace(/Bearer\\s+[^\\s]+/gi, 'Bearer [REDACTED]');
+            fs.writeFileSync(file, content);
+          }
+          NODE
+
+      - name: Upload hydrate diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hydrate-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .cache/app.log
+            .cache/bridge-*.log
+            .cache/*-health.json
+            .cache/hydrate-report.json
+            .cache/hydrate-plan.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Notify Telegram / Discord
         if: always()
         env:
