@@ -143,7 +143,7 @@ jobs:
         id: persist-start
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           HYDRATE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'gaps' }}
           HYDRATE_INVENTORY_SOURCE: db
@@ -197,7 +197,7 @@ jobs:
           # эфемерный файл вместо episode_sources.
           BACKFILL_TOKEN: ${{ secrets.BACKFILL_TOKEN }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           PROVIDER_CACHE_BACKEND: db
           PROVIDER_CACHE_ENABLED: 'true'
@@ -288,7 +288,7 @@ jobs:
         if: always() && steps.persist-start.outcome == 'success'
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           HYDRATE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'gaps' }}
           HYDRATE_STEP_OUTCOME: ${{ steps.hydrate.outcome || 'not_run' }}
