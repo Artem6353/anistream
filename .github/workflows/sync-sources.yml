@@ -1,4 +1,4 @@
-name: Manual legacy Kodik API diagnostic
+name: Sync video sources (Kodik → Supabase)
 
 # Аудит 2026-10 (ТЗ 1.6.5): источники видео собирает воркер ВНЕ Vercel
 # (GitHub Actions с секретом или VPS). На Vercel локальных bridge нет, а Kodik
@@ -7,6 +7,12 @@ name: Manual legacy Kodik API diagnostic
 # Режим определяется по github.event.schedule; задержка cron не превращает
 # weekly bulk в title-проход (и наоборот).
 on:
+  schedule:
+    # Онгоинги — каждые 6 часов. TTL чекпоинта заставляет перепроверять тайтлы
+    # после выхода новой серии, а не пропускать их навсегда.
+    - cron: "35 */6 * * *"
+    # Остальной каталог — раз в неделю bulk-проходом по /list.
+    - cron: "30 2 * * 0"
   workflow_dispatch:
     inputs:
       mode:
