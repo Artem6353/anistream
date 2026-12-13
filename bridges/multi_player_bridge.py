@@ -158,8 +158,19 @@ def _load_animego_unlocked():
     if not mod or not hasattr(mod, "AnimegoParser"):
         _animego = {"parser": None, "error": "parser_animego не загрузился (нужен Python 3.11+ и anime-parsers-ru)"}
         return _animego
+    mirror = os.environ.get("ANIMEGO_MIRROR", "").strip()
+    if mirror:
+        mirror = re.sub(r"^https?://", "", mirror, flags=re.IGNORECASE).rstrip("/")
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", mirror):
+            _animego = {
+                "parser": None,
+                "error": "ANIMEGO_MIRROR must be a hostname without scheme, path, or query",
+            }
+            return _animego
+
+    parser_options = {"mirror": mirror} if mirror else {}
     try:
-        _animego = {"parser": mod.AnimegoParser(), "error": None}
+        _animego = {"parser": mod.AnimegoParser(**parser_options), "error": None}
     except Exception as e:  # noqa: BLE001
         _animego = {"parser": None, "error": f"AnimegoParser: {e}"}
     return _animego
