@@ -20,7 +20,7 @@ export interface ProviderRunReport {
 }
 
 const NOT_FOUND_RE = /not found|no voices|no sources|no source|no material|no episodes|ambiguous exact title|title year mismatch|exact title mismatch|safe skip|не найден|нет источников|нет источника|нет ссылок|нет голосов|нет голоса/i;
-const UNAVAILABLE_RE = /401|403|unauthori[sz]ed|forbidden|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection|dns|name resolution|ssl|tls|socket|network|proxy|upstream|bridge offline|search (?:failed|incomplete|unavailable)|playlist unavailable|health HTTP|HTTP 5\d\d/i;
+const UNAVAILABLE_RE = /401|403|unauthori[sz]ed|forbidden|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection|dns|name resolution|ssl|tls|socket|network|proxy|upstream|bridge offline|search (?:failed|incomplete|unavailable)|playlist unavailable|health HTTP|HTTP 5\d\d|\b5\d{2}\b/i;
 
 export function sanitizeProviderError(error: unknown): string {
   return String(error ?? '')
