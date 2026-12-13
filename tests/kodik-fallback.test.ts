@@ -47,8 +47,10 @@ describe('Kodik fallback policy', () => {
     vi.resetModules();
     vi.clearAllMocks();
     mocks.getProvidersConfig.mockReturnValue({
+      kodik: { enabled: false },
       bridges: {
-        kodik: { url: 'https://bridge.example.test/kodik', timeoutMs: 6000 },
+        kodik: { url: 'https://bridge.example.test/kodik', urls: [], timeoutMs: 6000 },
+        multiplayer: { url: '', urls: [], timeoutMs: 6000 },
       },
     });
     mocks.bridgeResolve.mockResolvedValue({ sources: [], error: 'Kodik: episode-specific sources not found' });
@@ -66,6 +68,13 @@ describe('Kodik fallback policy', () => {
   });
 
   it('falls back to direct API when bridge health-gate reports unavailable', async () => {
+    mocks.getProvidersConfig.mockReturnValue({
+      kodik: { enabled: true, token: 'test-token' },
+      bridges: {
+        kodik: { url: 'https://bridge.example.test/kodik', urls: [], timeoutMs: 6000 },
+        multiplayer: { url: '', urls: [], timeoutMs: 6000 },
+      },
+    });
     mocks.bridgeResolve.mockResolvedValue({
       sources: [],
       error: 'bridge offline (health-gate)',
@@ -81,7 +90,11 @@ describe('Kodik fallback policy', () => {
 
   it('uses direct API when no bridge is configured', async () => {
     mocks.getProvidersConfig.mockReturnValue({
-      bridges: { kodik: { url: '', timeoutMs: 6000 } },
+      kodik: { enabled: true, token: 'test-token' },
+      bridges: {
+        kodik: { url: '', urls: [], timeoutMs: 6000 },
+        multiplayer: { url: '', urls: [], timeoutMs: 6000 },
+      },
     });
 
     const { resolveKodik } = await import('../lib/providers/providers/kodik');
