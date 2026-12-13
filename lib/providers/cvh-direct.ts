@@ -280,13 +280,32 @@ export async function resolveCvhDirectSource(
  * for GitHub Actions, where the AnimeGO search page rejects datacenter IPs.
  * It is intentionally strict: only an exact normalized title match is accepted.
  */
-export async function discoverCvhSources(ctx: ProviderContext): Promise<EpisodeSource[]> {
+export async function discoverCvhSources(
+  ctx: ProviderContext,
+): Promise<{ sources: EpisodeSource[]; error?: string }> {
   const id = Number(ctx.shikimoriId);
-  if (!Number.isInteger(id) || id <= 0) return [];
+  if (!Number.isInteger(id) || id <= 0) {
+    return { sources: [], error: 'CVH direct lookup skipped: missing valid Shikimori id' };
+  }
+
   const playlist = await getPlaylist(String(id));
-  if (!playlist) return [];
+  if (!playlist) {
+    return {
+      sources: [],
+      error: `CVH direct playlist unavailable or invalid response (Shikimori id ${id})`,
+    };
+  }
+
   const expected = [ctx.title, ctx.originalTitle, ctx.slug];
-  if (cvhTitleMatches(playlist.titleName, expected) !== true) return [];
+  const titleMatch = cvhTitleMatches(playlist.titleName, expected);
+  if (titleMatch !== true) {
+    return {
+      sources: [],
+      error: titleMatch === false
+        ? 'CVH direct exact title mismatch (safe skip)'
+        : 'CVH direct playlist has no verifiable title (safe skip)',
+    };
+  }
 
   const studios = new Map<string, { studio: string; season: number; episodes: number[]; subtitles: boolean }>();
   for (const item of playlist.items) {
@@ -306,7 +325,7 @@ export async function discoverCvhSources(ctx: ProviderContext): Promise<EpisodeS
     studios.set(key, entry);
   }
 
-  return [...studios.values()]
+  const sources = [...studios.values()]
     .sort((a, b) => a.season - b.season || b.episodes.length - a.episodes.length)
     .slice(0, 12)
     .map((entry) => {
@@ -324,4 +343,8 @@ export async function discoverCvhSources(ctx: ProviderContext): Promise<EpisodeS
         contentType: 'anime-serial',
       } satisfies EpisodeSource;
     });
+
+  return sources.length
+    ? { sources }
+    : { sources: [], error: 'CVH direct playlist has no playable voice/episode entries' };
 }
