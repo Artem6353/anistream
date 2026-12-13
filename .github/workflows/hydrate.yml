@@ -150,6 +150,7 @@ jobs:
         run: node scripts/lib/persist-hydration-run.mjs start
 
       - name: Start AnimeParsers multi-player bridge
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         env:
           PYTHONUNBUFFERED: '1'
         run: |
@@ -166,7 +167,7 @@ jobs:
           MULTIPLAYER_BRIDGE_PORT=8766 nohup python -u bridges/multi_player_bridge.py > .cache/bridge-multiplayer.log 2>&1 &
 
           for i in $(seq 1 30); do
-            if curl -fsS --max-time 2 http://127.0.0.1:8766/health >/dev/null; then
+            if curl -fsS --max-time 2 -H "Authorization: Bearer ${BRIDGE_TOKEN}" http://127.0.0.1:8766/health >/dev/null; then
               echo "AnimeParsers bridge up (Kodik/CVH/AniBoom)";
               exit 0
             fi
