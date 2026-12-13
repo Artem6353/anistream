@@ -365,8 +365,8 @@ jobs:
             try { content = fs.readFileSync(file, 'utf8'); } catch { continue; }
             for (const secret of secrets) content = content.split(secret).join('[REDACTED]');
             content = content
-              .replace(/([?&](?:token|key|apikey|access_token|secret)=)[^&\\s]+/gi, '$1[REDACTED]')
-              .replace(/Bearer\\s+[^\\s]+/gi, 'Bearer [REDACTED]');
+              .replace(/([?&](?:token|key|apikey|access_token|secret)=)[^&\s]+/gi, '$1[REDACTED]')
+              .replace(/Bearer\s+[^\\s]+/gi, 'Bearer [REDACTED]');
             fs.writeFileSync(file, content);
           }
           NODE
