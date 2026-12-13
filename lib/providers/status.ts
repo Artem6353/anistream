@@ -19,7 +19,8 @@ export interface ProviderRunReport {
   reason?: string;
 }
 
-const NOT_FOUND_RE = /not found|no voices|no sources|no source|no material|no episodes|ambiguous exact title|title year mismatch|не найден|нет источников|нет источника|нет ссылок|нет голосов|нет голоса/i;
+const NOT_FOUND_RE = /not found|no voices|no sources|no source|no material|no episodes|ambiguous exact title|title year mismatch|exact title mismatch|safe skip|не найден|нет источников|нет источника|нет ссылок|нет голосов|нет голоса/i;
+const UNAVAILABLE_RE = /401|403|unauthori[sz]ed|forbidden|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|connection|dns|name resolution|ssl|tls|socket|network|proxy|upstream|bridge offline|search (?:failed|incomplete|unavailable)|playlist unavailable|health HTTP|HTTP 5\d\d/i;
 
 export function sanitizeProviderError(error: unknown): string {
   return String(error ?? '')
@@ -39,12 +40,10 @@ export function classifyProviderOutcome(
   if (/timeout|timed out|abort/i.test(error)) return 'timeout';
   if (/429|rate.?limit|too many requests/i.test(error)) return 'rate_limited';
   if (/token.*(?:missing|not set|not configured|absent|required)|no token|token_missing|не задан/i.test(error)) return 'disabled';
-  /* «bridge: no sources» — это честный no_match, а не недоступный провайдер.
-     Проверяем до общего /bridge/, иначе такие ответы маскируются под unavailable. */
+  // Upstream/transport failures must win over a secondary no-match message
+  // from another fallback; otherwise a blocked source looks like a clean miss.
+  if (UNAVAILABLE_RE.test(error)) return 'unavailable';
   if (NOT_FOUND_RE.test(error)) return 'no_match';
-  if (/401|403|unauthori[sz]ed|forbidden|ECONNREFUSED|ENOTFOUND|fetch failed|bridge|upstream.*(?:down|unavailable)/i.test(error)) {
-    return 'unavailable';
-  }
   return 'error';
 }
 
