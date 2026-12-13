@@ -85,6 +85,9 @@ function timeoutFor(id: string): number {
   if (id === 'cvh' && !cfg.bridges.multiplayer.url) {
     return Math.max(cfg.providerTimeoutMs, 10_000);
   }
+  if (id === 'kodik' && cfg.bridges.multiplayer.url && !cfg.bridges.kodik.url) {
+    return Math.max(cfg.providerTimeoutMs, cfg.bridges.multiplayer.timeoutMs + 500);
+  }
   const base = id === 'kodik' ? cfg.bridges.kodik.timeoutMs : cfg.bridges.multiplayer.timeoutMs;
   return Math.max(cfg.providerTimeoutMs, base + 500);
 }
@@ -92,9 +95,9 @@ function timeoutFor(id: string): number {
 function providerAvailability(ctx: ProviderContext): Array<{ id: string; available: boolean; reason?: string }> {
   const cfg = getProvidersConfig();
   const bridge = Boolean(cfg.bridges.multiplayer.url);
-  const kodik = Boolean(cfg.bridges.kodik.url || (cfg.kodik.enabled && cfg.kodik.token));
+  const kodik = Boolean(cfg.bridges.kodik.url || bridge || (cfg.kodik.enabled && cfg.kodik.token));
   const cvh = bridge || Boolean(ctx.shikimoriId && process.env.CVH_DIRECT_DISCOVERY !== '0');
-  const kodikReason = !cfg.kodik.enabled ? 'provider_disabled' : !cfg.kodik.token ? 'token_missing' : 'bridge_not_configured';
+  const kodikReason = !cfg.kodik.enabled && !bridge ? 'provider_disabled' : !cfg.kodik.token && !bridge ? 'token_missing' : 'bridge_not_configured';
   return [
     { id: 'kodik', available: kodik, ...(kodik ? {} : { reason: kodikReason }) },
     { id: 'cvh', available: cvh, ...(cvh ? {} : { reason: ctx.shikimoriId ? 'provider_disabled' : 'no_shikimori_id' }) },
@@ -200,7 +203,7 @@ async function runProviderQueries(
  */
 export async function resolveEpisodeSources(
   ctx: ProviderContext,
-  options: { liveOnly?: boolean } = {},
+  options: { liveOnly?: boolean; providerIds?: string[] } = {},
 ): Promise<EpisodeSources> {
   const key = cacheKey(ctx.slug, ctx.episode);
 
@@ -258,7 +261,10 @@ export async function resolveEpisodeSources(
   /* 2) Резолверы запускаются одновременно. Наличие Kodik в кэше не отключает CVH/AniBoom. */
   const availability = providerAvailability(ctx);
   const enabledIds = availability.filter((item) => item.available).map((item) => item.id);
-  const ids = enabledIds.filter((id) => shouldResolveProvider(id, key, base, ctx, forceLive));
+  const requestedIds = options.providerIds ? new Set(options.providerIds) : null;
+  const ids = enabledIds
+    .filter((id) => !requestedIds || requestedIds.has(id))
+    .filter((id) => shouldResolveProvider(id, key, base, ctx, forceLive));
 
   if (!ids.length && base) {
     metricLatency(Date.now() - t0);

@@ -43,7 +43,7 @@ async function liveAllowed(request: Request): Promise<boolean> {
  *  числом одновременных клиентов. Результат общий для всех участников. */
 const inflight = new Map<string, ReturnType<typeof resolveEpisodeSources>>();
 
-function resolveOnce(key: string, ctx: Parameters<typeof resolveEpisodeSources>[0], options: { liveOnly?: boolean } = {}) {
+function resolveOnce(key: string, ctx: Parameters<typeof resolveEpisodeSources>[0], options: { liveOnly?: boolean; providerIds?: string[] } = {}) {
   const existing = inflight.get(key);
   if (existing) return existing;
   /* .catch перед .finally: промис в карте обязан иметь обработчик сразу, иначе
@@ -120,9 +120,21 @@ export async function GET(request: Request, { params }: Props) {
       return NextResponse.json({ error: 'live mode requires admin or BACKFILL_TOKEN' }, { status: 403 });
     }
     const liveOnly = wantsLive;
+    const providersParam = searchParams.get('providers');
+    const allowedProviders = new Set(['kodik', 'cvh', 'aniboom']);
+    let providerIds: string[] | undefined;
+    if (providersParam !== null) {
+      const requested = providersParam.split(',').map((value) => value.trim()).filter(Boolean);
+      const unique = [...new Set(requested)];
+      if (!unique.length || unique.some((value) => !allowedProviders.has(value))) {
+        return NextResponse.json({ error: 'invalid providers filter' }, { status: 400 });
+      }
+      providerIds = unique;
+    }
     const ctx = { ...contextFromTitle(title, episode), preferFiles };
-    const resolveKey = `${slug}:${episode}${preferFiles ? ':files' : ''}${liveOnly ? ':live' : ''}`;
-    const sources = await resolveOnce(resolveKey, ctx, { liveOnly });
+    const providerKey = providerIds ? ':' + [...providerIds].sort().join(',') : '';
+    const resolveKey = `${slug}:${episode}${preferFiles ? ':files' : ''}${liveOnly ? ':live' : ''}${providerKey}`;
+    const sources = await resolveOnce(resolveKey, ctx, { liveOnly, providerIds });
     return NextResponse.json(
       { ...sources, providers: providersWithAvailability() },
       { headers: { 'Cache-Control': providerResponseCacheControl(sources) } },
