@@ -78,9 +78,11 @@ export function normalizeCvhStudio(value: string | null | undefined): string {
 
 /** Compare the provider's own media title with the catalogue title before trusting its streams. */
 function normalizeCvhTitle(value: string): string {
-  const withoutSeasonSuffix = value
+  const withoutYearSuffix = value
     .trim()
-    .replace(/\\s+(?:(?:season|сезон|part|часть)\\s*)?(?:[0-9]+|ii|iii|iv)$/i, '');
+    .replace(/\s*\((?:19|20)\d{2}\)\s*$/u, '');
+  const withoutSeasonSuffix = withoutYearSuffix
+    .replace(/\s+(?:(?:season|сезон|part|часть)\s*)?(?:[0-9]+|ii|iii|iv)$/iu, '');
   return normalizeCvhStudio(withoutSeasonSuffix);
 }
 
