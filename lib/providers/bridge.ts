@@ -80,7 +80,7 @@ export async function bridgeHealth(opts: BridgeOptions): Promise<{ ok: boolean; 
 /* Аудит P3-4: health-gate с кэшем (ok 60с / down 300с) и таймаутом 1.2с:
    упавший bridge не съедает 3× PROVIDER_TIMEOUT, а сразу уводит в fallback.
    Кэш — ПОИНСТАНСНО (по URL): в пуле один упавший сосед не глушит остальные. */
-const healthCache = new Map<string, { at: number; ok: boolean }>();
+const healthCache = new Map<string, { at: number; ok: boolean; reason?: string }>();
 
 async function healthOf(url: string): Promise<boolean> {
   const hit = healthCache.get(url);
@@ -88,12 +88,17 @@ async function healthOf(url: string): Promise<boolean> {
   if (hit && Date.now() - hit.at < ttl) return hit.ok;
   try {
     const res = await fetch(`${url}/health`, { headers: authHeaders(), signal: AbortSignal.timeout(1200) });
-    const json = res.ok ? ((await res.json()) as { ok?: boolean }) : { ok: false };
-    const ok = res.ok && json.ok !== false;
-    healthCache.set(url, { at: Date.now(), ok });
+    if (!res.ok) {
+      healthCache.set(url, { at: Date.now(), ok: false, reason: `health HTTP ${res.status}` });
+      return false;
+    }
+    const json = (await res.json()) as { ok?: boolean; reason?: string };
+    const ok = json.ok !== false;
+    healthCache.set(url, { at: Date.now(), ok, reason: ok ? undefined : (json.reason ?? 'health reported ok=false') });
     return ok;
-  } catch {
-    healthCache.set(url, { at: Date.now(), ok: false });
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : 'bridge unreachable';
+    healthCache.set(url, { at: Date.now(), ok: false, reason });
     return false;
   }
 }
@@ -111,8 +116,21 @@ export async function bridgeResolve(
   provider: string,
   ctx: ProviderContext,
 ): Promise<{ sources: EpisodeSource[]; error?: string }> {
-  // health-gate: bridge недоступен → мгновенный fallback вместо таймаута
-  if (!(await bridgeUp(opts))) return { sources: [], error: 'bridge offline (health-gate)' };
+  // health-gate: expose the actual local health reason to the durable provider report.
+  if (!(await bridgeUp(opts))) {
+    const list = bridgeCandidates(opts);
+    const details = list.map((url) => {
+      let label = 'bridge';
+      try { label = new URL(url).host; } catch { /* use generic label */ }
+      return `${label}: ${healthCache.get(url)?.reason ?? 'unavailable'}`;
+    });
+    return {
+      sources: [],
+      error: list.length
+        ? `bridge offline (health-gate): ${details.join('; ')}`
+        : 'bridge offline (health-gate): no bridge URL configured',
+    };
+  }
   const target = await pickBridge(opts);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
