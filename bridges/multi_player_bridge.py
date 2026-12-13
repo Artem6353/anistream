@@ -189,8 +189,8 @@ def _normalize_title(value):
 def _safe_exception(exc):
     """Bound and redact upstream exception text before returning it to the app."""
     value = f"{type(exc).__name__}: {exc}"
-    value = re.sub(r"(?i)([?&](?:token|key|apikey|access_token|secret)=)[^&\\s]+", r"\\1[redacted]", value)
-    value = re.sub(r"(?i)(Bearer\\s+)[^\\s]+", r"\\1[redacted]", value)
+    value = re.sub(r"(?i)([?&](?:token|key|apikey|access_token|secret)=)[^&\s]+", r"\1[redacted]", value)
+    value = re.sub(r"(?i)(Bearer\s+)[^\\s]+", r"\1[redacted]", value)
     return value[:220]
 
 
@@ -213,7 +213,7 @@ def _find_animego_id(parser, context):
         ) if value
     }
     if not targets:
-        return None
+        return None, "AnimeGO: title context is empty"
 
     slug = str(context.get("slug") or "")
     year = context.get("year")
