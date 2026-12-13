@@ -383,6 +383,7 @@ jobs:
             .cache/hydrate-report.json
             .cache/hydrate-plan.json
           if-no-files-found: warn
+          include-hidden-files: true
           retention-days: 14
       - name: Notify Telegram / Discord
         if: always()
