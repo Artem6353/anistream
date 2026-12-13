@@ -121,6 +121,12 @@ describe('CVH title identity guard', () => {
     expect(cvhTitleMatches('Магическая битва', ['Магическая битва', 'Jujutsu Kaisen'])).toBe(true);
   });
 
+  it('ignores a trailing catalogue year while keeping the full-title guard exact', () => {
+    expect(cvhTitleMatches('Ван-Пис', ['Ван-Пис (1999)', 'ONE PIECE'])).toBe(true);
+    expect(cvhTitleMatches('Naruto', ['Naruto Season 1'])).toBe(true);
+    expect(cvhTitleMatches('Naruto', ['Naruto Shippuden (2007)'])).toBe(false);
+  });
+
   it('rejects a CVH media ID that points to a different anime', () => {
     expect(cvhTitleMatches('Смертельный парад', ['Тетрадь смерти', 'Death Note', 'death-note']))
       .toBe(false);
@@ -189,7 +195,7 @@ describe('CVH discovery without the AnimeGO bridge', () => {
     try {
       const result = await discoverCvhSources({ ...ctx, shikimoriId: 77778 });
       expect(result.sources).toEqual([]);
-      expect(result.error).toBe('CVH direct exact title mismatch (safe skip)');
+      expect(result.error).toContain('CVH direct exact title mismatch (safe skip; provider title: "Смертельный парад")');
     } finally {
       vi.unstubAllGlobals();
     }
