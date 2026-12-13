@@ -156,6 +156,8 @@ jobs:
           PYTHONUNBUFFERED: '1'
           KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
           KODIK_API_BASE_URL: ${{ secrets.KODIK_API_BASE_URL }}
+          # Optional alternative AnimeGO host (hostname only, no scheme or path).
+          ANIMEGO_MIRROR: ${{ secrets.ANIMEGO_MIRROR }}
         run: |
           set -euo pipefail
           mkdir -p .cache
