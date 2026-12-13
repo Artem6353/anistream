@@ -190,7 +190,7 @@ def _safe_exception(exc):
     """Bound and redact upstream exception text before returning it to the app."""
     value = f"{type(exc).__name__}: {exc}"
     value = re.sub(r"(?i)([?&](?:token|key|apikey|access_token|secret)=)[^&\s]+", r"\1[redacted]", value)
-    value = re.sub(r"(?i)(Bearer\s+)[^\\s]+", r"\1[redacted]", value)
+    value = re.sub(r"(?i)(Bearer\s+)[^\s]+", r"\1[redacted]", value)
     return value[:220]
 
 
