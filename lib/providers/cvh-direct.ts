@@ -302,7 +302,7 @@ export async function discoverCvhSources(
     return {
       sources: [],
       error: titleMatch === false
-        ? 'CVH direct exact title mismatch (safe skip)'
+        ? `CVH direct exact title mismatch (safe skip; provider title: ${JSON.stringify(playlist.titleName.slice(0, 120))})`
         : 'CVH direct playlist has no verifiable title (safe skip)',
     };
   }
