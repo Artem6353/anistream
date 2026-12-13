@@ -25,7 +25,7 @@ export async function resolveKodik(ctx: ProviderContext): Promise<ResolveOutcome
 
   /* AnimeParsers / AnimegoParser.get_voices() exposes provider-specific Kodik embeds.
      This path does not require the separate Kodik API token. */
-  if (cfg.bridges.multiplayer.url) {
+  if (cfg.bridges.multiplayer?.url) {
     const result = await bridgeResolve(
       { baseUrl: cfg.bridges.multiplayer.url, baseUrls: cfg.bridges.multiplayer.urls, timeoutMs: cfg.bridges.multiplayer.timeoutMs },
       'kodik',
