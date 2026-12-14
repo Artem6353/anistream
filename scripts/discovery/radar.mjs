@@ -5,6 +5,7 @@ import { allocateGroupLimits, buildWikidataQuery, DISCOVERY_GROUPS, fetchWikidat
 const PROJECT_REF = "lbuqkcwlvqfyfzwgokdu";
 const SOURCE_KEY = "wikidata";
 const PAGE_SIZE = 100;
+const RUN_BUDGET_MS = 14 * 60 * 1000;
 const USER_AGENT = "AniNovaRadar/1.0 (https://github.com/Artem6353/anistream)";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -192,6 +193,7 @@ async function runRadar() {
   }).select("id").single();
   if (runError || !runRow?.id) throw new Error("Cannot create discovery run: " + (runError?.message || "missing run id"));
 
+  const deadlineMs = Date.now() + RUN_BUDGET_MS;
   const stats = { recordsSeen: 0, worksCreated: 0, worksUpdated: 0, duplicatesSkipped: 0, invalidCandidates: 0,
     requestsUsed: 0, rateLimited: 0, groupCounts: {}, errors: [] };
 
@@ -200,12 +202,16 @@ async function runRadar() {
       let remaining = allocations[group];
       let groupSeen = 0;
       while (remaining > 0) {
+        if (Date.now() >= deadlineMs) {
+          stats.errors.push(group + ": discovery run deadline reached; resume from checkpoint.");
+          break;
+        }
         const pageLimit = Math.min(PAGE_SIZE, remaining);
         const query = buildWikidataQuery({ group, afterQid: cursor[group] ?? null, limit: pageLimit });
         let candidates;
         try {
           candidates = await fetchWikidataPage({
-            query, userAgent: USER_AGENT,
+            query, userAgent: USER_AGENT, deadlineMs,
             onRequest: () => { stats.requestsUsed += 1; },
             onRetry: ({ status, reason }) => {
               if (status === 429) stats.rateLimited += 1;

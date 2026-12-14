@@ -123,10 +123,29 @@ describe("AniNova Radar Wikidata adapter", () => {
       sleep: async (ms: number) => { waits.push(ms); },
       onRequest: () => { requestCount += 1; },
       now: () => 0,
+      deadlineMs: 10_000,
     });
     expect(calls).toBe(2);
     expect(requestCount).toBe(2);
     expect(waits).toEqual([2000]);
     expect(found[0].qid).toBe("Q123");
   });
+  it("does not sleep past the run deadline when Retry-After is too long", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return new Response("", { status: 429, headers: { "Retry-After": "120" } });
+    };
+    await expect(fetchWikidataPage({
+      query: "SELECT * WHERE {}",
+      fetchImpl,
+      sleep: async (ms: number) => { waits.push(ms); },
+      now: () => 0,
+      deadlineMs: 30_000,
+    })).rejects.toThrow(/Retry-After would exceed the run deadline/);
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
 });
