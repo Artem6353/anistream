@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   import:
+    if: ${{ vars.PUBLIC_CATALOG_SYNC_ENABLED == 'true' }}
     name: import-titles
     runs-on: ubuntu-latest
     timeout-minutes: 30

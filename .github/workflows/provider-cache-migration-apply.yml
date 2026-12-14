@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   migrate:
+    if: ${{ inputs.apply != true }}
     name: Inspect or migrate the provider cache
     runs-on: ubuntu-latest
     timeout-minutes: 90
