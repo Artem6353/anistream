@@ -1,7 +1,7 @@
 const TYPE_GROUPS = Object.freeze({
   anime: [["Q1107", "anime"]],
   comics: [
-    ["Q8274", "manga"], ["Q21198342", "manga"], ["Q21202185", "manga"],
+    ["Q8274", "manga"], ["Q21198342", "manga"],
     ["Q562214", "manhwa"],
     ["Q754669", "manhua"], ["Q137637896", "manhua"],
     ["Q7978994", "webtoon"], ["Q14406742", "comic"],
@@ -126,7 +126,7 @@ export function parseRetryAfter(value, now = Date.now()) {
 }
 export async function fetchWikidataPage({
   query, fetchImpl = fetch, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  now = Date.now, maxAttempts = 3, onRequest = () => {},
+  now = Date.now, maxAttempts = 3, onRequest = () => {}, deadlineMs = 0,
   userAgent = "AniNovaRadar/1.0 (https://github.com/Artem6353/anistream)",
   onRetry = () => {},
 }) {
@@ -144,6 +144,10 @@ export async function fetchWikidataPage({
       lastError = error;
       if (attempt === maxAttempts - 1) break;
       const waitMs = Math.min(30_000, 1_500 * (2 ** attempt)) + Math.floor(Math.random() * 500);
+      if (deadlineMs && now() + waitMs >= deadlineMs) {
+        lastError = new Error("Wikidata retry would exceed the run deadline.");
+        break;
+      }
       onRetry({ attempt, waitMs, reason: "network" });
       await sleep(waitMs);
       continue;
@@ -154,6 +158,10 @@ export async function fetchWikidataPage({
     if (![429,500,502,503,504].includes(status) || attempt === maxAttempts - 1) break;
     const serverWait = parseRetryAfter(response.headers.get("retry-after"), now());
     const waitMs = serverWait ?? (Math.min(30_000, 1_500 * (2 ** attempt)) + Math.floor(Math.random() * 500));
+    if (deadlineMs && now() + waitMs >= deadlineMs) {
+      lastError = new Error("Wikidata Retry-After would exceed the run deadline.");
+      break;
+    }
     onRetry({ attempt, waitMs, status, reason: "http" });
     await sleep(waitMs);
   }
