@@ -16,10 +16,6 @@ on:
         description: 'Ограничить число тайтлов (0 = весь каталог)'
         type: string
         default: '0'
-  schedule:
-    # Воскресенье 04:40 UTC — после ночных синков, до недельных отчётов.
-    - cron: '40 4 * * 0'
-
 concurrency:
   group: aninova-titles-db
   cancel-in-progress: false
@@ -40,7 +36,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - run: npm ci --no-audit --no-fund
