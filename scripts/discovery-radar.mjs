@@ -119,10 +119,10 @@ async function dbGet(config, table, query) {
   });
   return response.json();
 }
-async function dbPost(config, table, rows, query = '') {
+async function dbPost(config, table, rows, query = '', prefer = 'resolution=merge-duplicates,return=representation') {
   const response = await request(`${config.base}/rest/v1/${table}${query ? `?${query}` : ''}`, {
     method: 'POST',
-    headers: { ...dbHeaders(config.key), Prefer: 'resolution=merge-duplicates,return=representation' },
+    headers: { ...dbHeaders(config.key), Prefer: prefer },
     body: JSON.stringify(rows)
   });
   return response.json();
@@ -192,11 +192,9 @@ async function main() {
     let updated = 0;
     for (let i = 0; i < candidates.length; i += 100) {
       const batch = candidates.slice(i, i + 100);
-      await dbPost(config, 'works', batch, 'on_conflict=canonical_key');
-      for (const item of batch) {
-        if (existing.has(item.canonical_key)) updated++;
-        else inserted++;
-      }
+      const saved = await dbPost(config, 'works', batch, 'on_conflict=canonical_key', 'resolution=ignore-duplicates,return=representation');
+      inserted += Array.isArray(saved) ? saved.length : 0;
+      for (const item of batch) if (existing.has(item.canonical_key)) updated++;
     }
 
     const nextOffset = candidates.length === PAGE_SIZE ? offset + PAGE_SIZE : 0;
