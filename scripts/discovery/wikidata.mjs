@@ -13,6 +13,7 @@ const TYPE_GROUPS = Object.freeze({
   ],
 });
 export const DISCOVERY_GROUPS = Object.freeze(Object.keys(TYPE_GROUPS));
+const MEDIA_TYPE_PRIORITY = Object.freeze(["anime", "webtoon", "manhwa", "manhua", "manga", "light_novel", "web_novel", "novel", "comic"]);
 
 export function parseQid(value) {
   const text = String(value ?? "");
@@ -38,7 +39,7 @@ export function buildWikidataQuery({ group, afterQid = null, limit = 100 }) {
     : "";
   return `SELECT
   ?item
-  (MIN(?mappedType) AS ?mediaType)
+  (GROUP_CONCAT(DISTINCT ?mappedType; separator="|") AS ?mediaTypes)
   (MIN(?labelRu) AS ?ru)
   (MIN(?labelEn) AS ?en)
   (MIN(?labelJa) AS ?ja)
@@ -72,8 +73,9 @@ export function parseWikidataBindings(payload) {
   const unique = new Map();
   for (const binding of bindings) {
     const qid = parseQid(bindingValue(binding, "item"));
-    const mediaType = bindingValue(binding, "mediaType");
-    if (!qid || !["anime","manga","manhwa","manhua","webtoon","comic","novel","light_novel","web_novel"].includes(mediaType)) continue;
+    const mediaTypes = (bindingValue(binding, "mediaTypes") ?? "").split("|").map((value) => value.trim()).filter(Boolean);
+    const mediaType = MEDIA_TYPE_PRIORITY.find((value) => mediaTypes.includes(value));
+    if (!qid || !mediaType) continue;
     const titleRu = bindingValue(binding, "ru");
     const titleEn = bindingValue(binding, "en");
     const titleJa = bindingValue(binding, "ja");
@@ -93,6 +95,7 @@ export function parseWikidataBindings(payload) {
       sourceUrl: "https://www.wikidata.org/wiki/" + qid,
       metadata: {
         wikidata_qid: qid,
+        source_media_types: mediaTypes,
         labels: { ru: titleRu, en: titleEn, ja: titleJa },
         descriptions: { ru: bindingValue(binding, "descriptionRu"), en: bindingValue(binding, "descriptionEn") },
         publication_date: publishedAt,

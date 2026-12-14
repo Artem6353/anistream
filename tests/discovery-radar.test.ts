@@ -47,7 +47,7 @@ describe("AniNova Radar Wikidata adapter", () => {
     const candidates = parseWikidataBindings({ results: { bindings: [
       {
         item: { value: "http://www.wikidata.org/entity/Q12345" },
-        mediaType: { value: "manhwa" },
+        mediaTypes: { value: "comic|manhwa" },
         ru: { value: "Русское название" },
         en: { value: "English title" },
         ja: { value: "日本語" },
@@ -62,7 +62,7 @@ describe("AniNova Radar Wikidata adapter", () => {
       },
       {
         item: { value: "http://www.wikidata.org/entity/Q99999" },
-        mediaType: { value: "manga" },
+        mediaTypes: { value: "comic|manga" },
       },
     ] } });
 
@@ -80,6 +80,7 @@ describe("AniNova Radar Wikidata adapter", () => {
     expect(candidates[0].metadata.license).toBe("CC0");
     expect(candidates[0].metadata.usage_scope).toBe("metadata_only");
     expect(candidates[1].titlePrimary).toBeNull();
+    expect(candidates[0].mediaType).toBe("manhwa");
   });
 
   it("fails closed on malformed SPARQL responses", () => {
