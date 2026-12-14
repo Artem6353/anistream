@@ -8,6 +8,10 @@ name: RLS contracts
 #    превалидирован в песочнице автора); после — снять флаг и сделать гейтом.
 on:
   workflow_dispatch: {}
+
+permissions:
+  contents: read
+
 jobs:
   prod-oracle:
     runs-on: ubuntu-latest
