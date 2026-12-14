@@ -100,7 +100,7 @@ describe("AniNova Radar Wikidata adapter", () => {
       results: {
         bindings: [{
           item: { value: "http://www.wikidata.org/entity/Q123" },
-          mediaType: { value: "anime" },
+          mediaTypes: { value: "anime" },
           en: { value: "Example anime" },
         }],
       },
