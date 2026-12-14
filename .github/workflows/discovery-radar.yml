@@ -1,0 +1,50 @@
+name: AniNova metadata Radar (staging only)
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      page_size:
+        description: 'Candidates per pass (200–500)'
+        required: false
+        default: '500'
+        type: choice
+        options: ['200', '300', '400', '500']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aninova-discovery-radar-staging
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    name: Metadata-only discovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SUPABASE_STAGING_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+      SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
+      RADAR_PAGE_SIZE: ${{ github.event_name == 'workflow_dispatch' && inputs.page_size || '500' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate staging-only credentials
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_STAGING_URL" || { echo "::error::Missing SUPABASE_STAGING_URL"; exit 1; }
+          test -n "$SUPABASE_STAGING_SERVICE_ROLE_KEY" || { echo "::error::Missing SUPABASE_STAGING_SERVICE_ROLE_KEY"; exit 1; }
+          node --input-type=module -e '
+            const u = new URL(process.env.SUPABASE_STAGING_URL);
+            if (u.hostname !== "lbuqkcwlvqfyfzwgokdu.supabase.co") {
+              console.error("Refusing to run: staging project ref mismatch.");
+              process.exit(1);
+            }
+            console.log("Staging project ref verified.");
+          '
+      - name: Run metadata-only Radar
+        run: node scripts/discovery-radar.mjs
