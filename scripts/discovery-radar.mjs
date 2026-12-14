@@ -146,7 +146,12 @@ async function wikidataPage(offset) {
     }
   });
   const payload = await response.json();
-  return (payload?.results?.bindings || []).map(normalizeWikidataItem).filter(Boolean);
+  const unique = new Map();
+  for (const binding of payload?.results?.bindings || []) {
+    const item = normalizeWikidataItem(binding);
+    if (item && !unique.has(item.canonical_key)) unique.set(item.canonical_key, item);
+  }
+  return [...unique.values()];
 }
 
 async function main() {
@@ -160,7 +165,7 @@ async function main() {
   }
 
   const stateRows = await dbGet(config, 'search_state',
-    'select=id,cursor&scope_type=eq.global&source_key=eq.wikidata&limit=1');
+    'select=id,cursor,attempts&scope_type=eq.global&source_key=eq.wikidata&limit=1');
   const state = stateRows[0] || null;
   const offset = Math.max(0, Number(state?.cursor?.offset || 0));
   const startedAt = new Date().toISOString();
