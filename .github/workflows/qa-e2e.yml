@@ -20,9 +20,6 @@ on:
         description: 'Домен для проверки (пусто = vars.PRODUCTION_URL или прод Vercel)'
         type: string
         default: ''
-  schedule:
-    # Понедельник 07:00 UTC — после недельной гидрации и перед отчётом по покрытию.
-    - cron: '0 7 * * 1'
 
 concurrency:
   group: aninova-qa-e2e
@@ -43,7 +40,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - run: npm ci --no-audit --no-fund

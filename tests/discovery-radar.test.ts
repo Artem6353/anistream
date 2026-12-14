@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import {
+  allocateGroupLimits,
+  buildWikidataQuery,
+  fetchWikidataPage,
+  parseQid,
+  parseRetryAfter,
+  parseWikidataBindings,
+} from "../scripts/discovery/wikidata.mjs";
+
+describe("AniNova Radar Wikidata adapter", () => {
+  it("allocates the requested 200-500 candidate budget", () => {
+    for (const limit of [200, 300, 500]) {
+      const allocation = allocateGroupLimits(limit);
+      expect(Object.values(allocation).reduce((sum, value) => sum + value, 0)).toBe(limit);
+      expect(Object.values(allocation).every((value) => value > 0)).toBe(true);
+    }
+  });
+
+  it("rejects out-of-range budgets", () => {
+    expect(() => allocateGroupLimits(199)).toThrow(/200 to 500/);
+    expect(() => allocateGroupLimits(501)).toThrow(/200 to 500/);
+  });
+
+  it("builds stable keyset-paginated queries", () => {
+    const query = buildWikidataQuery({ group: "comics", afterQid: "Q100", limit: 50 });
+    expect(query).toContain("wd:Q562214");
+    expect(query).toContain("wd:Q137637896");
+    expect(query).toContain("wd:Q754669");
+    expect(query).toContain('STR(?item) > "http://www.wikidata.org/entity/Q100"');
+    expect(query).toContain("LIMIT 50");
+    expect(() => buildWikidataQuery({ group: "comics", limit: 101 })).toThrow();
+    expect(() => buildWikidataQuery({ group: "invalid", limit: 50 })).toThrow();
+    expect(() => buildWikidataQuery({ group: "comics", afterQid: "../Q1", limit: 50 })).toThrow();
+  });
+
+  it("accepts only QIDs and Wikidata item URLs", () => {
+    expect(parseQid("Q123")).toBe("Q123");
+    expect(parseQid("http://www.wikidata.org/entity/Q123")).toBe("Q123");
+    expect(parseQid("https://www.wikidata.org/wiki/Q456")).toBe("Q456");
+    expect(parseQid("https://example.com/Q789")).toBeNull();
+    expect(parseQid("Q0")).toBeNull();
+    expect(parseQid("not-a-qid")).toBeNull();
+  });
+
+  it("normalizes multilingual candidate metadata and preserves unlabeled items for cursor advancement", () => {
+    const candidates = parseWikidataBindings({ results: { bindings: [
+      {
+        item: { value: "http://www.wikidata.org/entity/Q12345" },
+        mediaType: { value: "manhwa" },
+        ru: { value: "Русское название" },
+        en: { value: "English title" },
+        ja: { value: "日本語" },
+        descriptionEn: { value: "A test description" },
+        publishedAt: { value: "2020-01-02T00:00:00Z" },
+      },
+      {
+        item: { value: "http://www.wikidata.org/entity/Q12345" },
+        mediaType: { value: "manhwa" },
+        ru: { value: "Русское название" },
+        en: { value: "English title" },
+      },
+      {
+        item: { value: "http://www.wikidata.org/entity/Q99999" },
+        mediaType: { value: "manga" },
+      },
+    ] } });
+
+    expect(candidates).toHaveLength(2);
+    expect(candidates[0]).toMatchObject({
+      qid: "Q12345",
+      canonicalKey: "wikidata:Q12345",
+      mediaType: "manhwa",
+      titlePrimary: "Русское название",
+      titleRu: "Русское название",
+      titleEn: "English title",
+      titleOriginal: "日本語",
+      publishedAt: "2020-01-02",
+    });
+    expect(candidates[0].metadata.license).toBe("CC0");
+    expect(candidates[0].metadata.usage_scope).toBe("metadata_only");
+    expect(candidates[1].titlePrimary).toBeNull();
+  });
+
+  it("fails closed on malformed SPARQL responses", () => {
+    expect(() => parseWikidataBindings({})).toThrow(/invalid SPARQL JSON/);
+  });
+
+  it("parses Retry-After seconds and HTTP dates", () => {
+    expect(parseRetryAfter("5", 0)).toBe(5000);
+    expect(parseRetryAfter("not-a-date", 0)).toBeNull();
+    expect(parseRetryAfter("1970-01-01T00:00:10Z", 0)).toBe(10000);
+  });
+
+  it("counts each actual request and respects Retry-After before retrying", async () => {
+    let calls = 0;
+    const waits = [];
+    const payload = {
+      results: {
+        bindings: [{
+          item: { value: "http://www.wikidata.org/entity/Q123" },
+          mediaType: { value: "anime" },
+          en: { value: "Example anime" },
+        }],
+      },
+    };
+    const fetchImpl = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: (name: string) => name.toLowerCase() === "retry-after" ? "2" : null },
+        };
+      }
+      return { ok: true, json: async () => payload };
+    };
+    let requestCount = 0;
+    const found = await fetchWikidataPage({
+      query: "SELECT * WHERE {}",
+      fetchImpl,
+      sleep: async (ms: number) => { waits.push(ms); },
+      onRequest: () => { requestCount += 1; },
+      now: () => 0,
+    });
+    expect(calls).toBe(2);
+    expect(requestCount).toBe(2);
+    expect(waits).toEqual([2000]);
+    expect(found[0].qid).toBe("Q123");
+  });
+});

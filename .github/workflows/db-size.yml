@@ -10,9 +10,6 @@ name: Supabase storage monitor (daily)
 # работать, но в сообщении это видно.
 
 on:
-  schedule:
-    # 05:30 UTC = 08:30 МСК, до утренних отчётов.
-    - cron: '30 5 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -34,7 +31,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - run: npm ci --no-audit --no-fund
