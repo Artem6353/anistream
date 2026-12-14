@@ -82,10 +82,17 @@ function metricRows(report) {
   return rows;
 }
 
+function escapeMarkdownTableCell(value) {
+  return String(value)
+    .replace(/[\r\n]+/g, ' ')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('|', '\\|');
+}
+
 export function renderMarkdown(report) {
   const summary = summarizeReport(report);
   const lines = ['## Automation summary', '', '| metric | value |', '|---|---|'];
-  for (const [key, value] of metricRows(report)) lines.push('| ' + key + ' | ' + String(value).replace(/\|/g, '\\|') + ' |');
+  for (const [key, value] of metricRows(report)) lines.push('| ' + escapeMarkdownTableCell(key) + ' | ' + escapeMarkdownTableCell(value) + ' |');
   if (!metricRows(report).length) lines.push('| report | empty |');
   if (summary.warnings.length) {
     lines.push('', '### Warnings');
