@@ -48,7 +48,7 @@ describe('automation report', () => {
   });
   it('escapes backslashes and pipes in markdown table cells', () => {
     const md = renderMarkdown({ mode: 'night\\\\day|feed' });
-    expect(md).toContain('| mode | night\\\\\\\\day\\\\|feed |');
+    expect(md).toContain('| mode | night\\\\\\\\day\\|feed |');
   });
 
 });
