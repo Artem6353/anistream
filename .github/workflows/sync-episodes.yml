@@ -36,11 +36,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
 
@@ -62,7 +62,7 @@ jobs:
             --run-id "$RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Restore episode checkpoint
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: .cache/sync-episodes-${{ steps.mode.outputs.mode }}-checkpoint.json
           key: sync-episodes-v2-${{ steps.mode.outputs.mode }}-${{ steps.mode.outputs.cycle }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -107,7 +107,7 @@ jobs:
 
       - name: Save episode checkpoint
         if: always() && steps.checkpoint.outputs.exists == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: .cache/sync-episodes-${{ steps.mode.outputs.mode }}-checkpoint.json
           key: sync-episodes-v2-${{ steps.mode.outputs.mode }}-${{ steps.mode.outputs.cycle }}-${{ github.run_id }}-${{ github.run_attempt }}
