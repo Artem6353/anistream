@@ -46,4 +46,9 @@ describe('automation report', () => {
     expect(summarizeReport({ status: 'interrupted' }).warnings.some((w: string) => /прерван/.test(w))).toBe(true);
     expect(summarizeReport({ status: 'partial', providerWarnings: ['anilist: request cap reached'] }).warnings.some((w: string) => /request cap/.test(w))).toBe(true);
   });
+  it('escapes backslashes and pipes in markdown table cells', () => {
+    const md = renderMarkdown({ mode: 'night\\\\day|feed' });
+    expect(md).toContain('| mode | night\\\\\\\\day\\\\|feed |');
+  });
+
 });
