@@ -95,7 +95,7 @@ describe("AniNova Radar Wikidata adapter", () => {
 
   it("counts each actual request and respects Retry-After before retrying", async () => {
     let calls = 0;
-    const waits = [];
+    const waits: number[] = [];
     const payload = {
       results: {
         bindings: [{
@@ -105,16 +105,16 @@ describe("AniNova Radar Wikidata adapter", () => {
         }],
       },
     };
-    const fetchImpl = async () => {
+    const responses = [
+      new Response("", { status: 429, headers: { "Retry-After": "2" } }),
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/sparql-results+json" },
+      }),
+    ];
+    const fetchImpl: typeof fetch = async () => {
       calls += 1;
-      if (calls === 1) {
-        return {
-          ok: false,
-          status: 429,
-          headers: { get: (name: string) => name.toLowerCase() === "retry-after" ? "2" : null },
-        };
-      }
-      return { ok: true, json: async () => payload };
+      return responses.shift() ?? new Response("", { status: 500 });
     };
     let requestCount = 0;
     const found = await fetchWikidataPage({
