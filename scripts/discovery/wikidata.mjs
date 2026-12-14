@@ -28,6 +28,9 @@ function safeLimit(value) {
   }
   return parsed;
 }
+/**
+ * @param {{ group: string, afterQid?: string | null, limit?: number }} options
+ */
 export function buildWikidataQuery({ group, afterQid = null, limit = 100 }) {
   const classes = TYPE_GROUPS[group];
   if (!classes) throw new Error("Unsupported discovery group: " + group);
