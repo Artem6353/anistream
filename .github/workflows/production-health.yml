@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   probe:
+    if: vars.SITE_MONITORING_ENABLED == 'true' && vars.PRODUCTION_URL != ''
     name: Probe public production health endpoint
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -28,7 +29,7 @@ jobs:
         env:
           # 2026-10-15: аккаунт Vercel заблокирован (HTTP 402), прод живёт на Netlify.
           # Переопределяется repository variable PRODUCTION_URL.
-          PRODUCTION_URL: ${{ vars.PRODUCTION_URL || 'https://aninova-catalog.vercel.app' }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: |
           set -euo pipefail
           response_file="$(mktemp)"
