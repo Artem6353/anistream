@@ -1,20 +1,19 @@
 name: Uptime monitor (аудит P2-2)
 on:
-  schedule:
-    - cron: "*/10 * * * *"   # каждые 10 минут: мониторинг + мягкий прогрев serverless-инстанса
   workflow_dispatch:
 permissions:
   contents: read
 
 jobs:
   ping:
+    if: vars.SITE_MONITORING_ENABLED == 'true' && vars.PRODUCTION_URL != ''
     runs-on: ubuntu-latest
     steps:
       - name: health check (2 попытки)
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          PRODUCTION_URL: ${{ vars.PRODUCTION_URL || 'https://aninova-catalog.vercel.app' }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: |
           ok=0
           for i in 1 2; do
