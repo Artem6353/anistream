@@ -178,23 +178,12 @@ async function main() {
 
   try {
     const candidates = await wikidataPage(offset);
-    const keys = candidates.map((item) => item.canonical_key);
-    const existing = new Set();
-    for (let i = 0; i < keys.length; i += 80) {
-      const batch = keys.slice(i, i + 80);
-      if (!batch.length) continue;
-      const inValue = batch.map((key) => `"${key.replaceAll('"', '')}"`).join(',');
-      const rows = await dbGet(config, 'works',
-        `select=canonical_key&canonical_key=in.(${encodeURIComponent(inValue)})`);
-      for (const row of rows) existing.add(row.canonical_key);
-    }
     let inserted = 0;
-    let updated = 0;
+    const updated = 0;
     for (let i = 0; i < candidates.length; i += 100) {
       const batch = candidates.slice(i, i + 100);
       const saved = await dbPost(config, 'works', batch, 'on_conflict=canonical_key', 'resolution=ignore-duplicates,return=representation');
       inserted += Array.isArray(saved) ? saved.length : 0;
-      for (const item of batch) if (existing.has(item.canonical_key)) updated++;
     }
 
     const nextOffset = candidates.length === PAGE_SIZE ? offset + PAGE_SIZE : 0;
