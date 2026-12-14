@@ -2,13 +2,6 @@ name: Refresh Kodik episode cache
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/refresh-kodik-episode-cache.yml'
-
-# feat/db-cache: воркфлоу больше не пишет в репозиторий (JSON-кэш убран из git),
-# поэтому contents: write не нужен — только чтение + запись в Supabase.
 permissions:
   contents: read
 
@@ -18,21 +11,22 @@ concurrency:
 
 jobs:
   refresh:
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.KODIK_AUTOMATION_ENABLED == 'true' }}
     name: Refresh exact Kodik episode links and report coverage
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Install Kodik parser dependencies
         run: |
@@ -129,7 +123,7 @@ jobs:
           fi
           node scripts/import-provider-cache-to-db.mjs
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: kodik-episode-cache-refresh-report

@@ -20,9 +20,6 @@ on:
         description: 'Домен для проверки (пусто = vars.PRODUCTION_URL или прод Vercel)'
         type: string
         default: ''
-  schedule:
-    # Понедельник 07:00 UTC — после недельной гидрации и перед отчётом по покрытию.
-    - cron: '0 7 * * 1'
 
 concurrency:
   group: aninova-qa-e2e
@@ -37,13 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - run: npm ci --no-audit --no-fund
@@ -66,7 +63,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: qa-e2e-report
           path: .cache/qa-e2e.json

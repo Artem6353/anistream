@@ -1,12 +1,11 @@
 /* Hydrator v5: fills all catalog episodes without a direct provider result.
  *
- * HYDRATE_MODE=gaps (default): query every episode not backed by a direct result in cache.
+ * HYDRATE_MODE=gaps (default): query every provider without a direct URL or active retry window.
  * "synth" and "guess" availability states are gaps, not completed episodes.
  * HYDRATE_MODE=live: refresh every eligible episode, bypassing cache and URL synthesis.
  *
  * Safe controls:
  *   --dry-run                  inventory and save .cache/hydrate-plan.json; no provider resolves
- *   --reset-state              забыть resume-состояние (повторить все ранее неудачные серии)
  *   LIMIT=25                   only the 25 most popular eligible titles
  *   MAX_EPISODES=200           cap a run to a fixed number of episodes
  *   SKIP_UPCOMING=1             skip not-yet-aired titles (default)
@@ -16,21 +15,20 @@
  *   HYDRATE_DELAY_MS=0          пауза между задачами (по умолчанию 0 — троттлит сам bridge)
  *   HYDRATE_RETRY_MINUTES=360   сколько не повторять серию, по которой источник не нашёлся
  *
- * Resume: прогресс пишется в .cache/hydrate-state.json. Прерванный прогон (Ctrl+C)
- * продолжается с того же места: уже залитые серии отсекает кэш, недавние «пустые» —
- * состояние (см. HYDRATE_RETRY_MINUTES).
+ * Resume: provider-level статусы, checkpoints и retry_after хранятся в Supabase staging.
+ * GitHub runner использует только временные локальные файлы на время одного запуска.
  *
  * Requires a running Next.js server and configured live bridge(s).
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { selectTitles, taskKey } from './lib/hydrate-plan.mjs';
 import {
-  markTask,
-  parseState,
-  pruneState,
-  selectTitles,
-  shouldSkipTask,
-  taskKey,
-} from './lib/hydrate-plan.mjs';
+  assertStagingSupabase,
+  HYDRATION_PROVIDERS,
+  loadActiveProviderState,
+  upsertProviderStates,
+} from './lib/supabase-hydration-store.mjs';
+import { aggregateProviderReports, persistenceStatus, redact, reportsFromResponse } from './lib/hydrate-report.mjs';
 
 const BASE = (process.env.BASE ?? 'http://localhost:3000').replace(/\/$/, '');
 /* Аудит (P2-9): `?live=1` (обход кэша) требует админ-cookie или сервисного
@@ -71,31 +69,8 @@ const EPISODE_FILTER = Math.max(0, Math.floor(numberEnv('HYDRATE_EPISODE', 0)));
 const LIMIT = Math.max(0, Math.floor(numberEnv('LIMIT', 0)));
 const MAX_EPISODES = Math.max(0, Math.floor(numberEnv('MAX_EPISODES', 0)));
 const DRY_RUN = process.argv.includes('--dry-run') || process.env.DRY_RUN === '1';
-const RESET_STATE = process.argv.includes('--reset-state');
-const STATE_FILE = process.env.HYDRATE_STATE_FILE || '.cache/hydrate-state.json';
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Resume-состояние: читаем терпимо к отсутствию/битому файлу. */
-function readStateFile(file) {
-  try {
-    return JSON.parse(readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-/** Запись состояния — атомарная (tmp+rename), чтобы Ctrl+C не оставил половину JSON. */
-function saveStateFile(file, value) {
-  try {
-    mkdirSync('.cache', { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value));
-    renameSync(tmp, file);
-  } catch {
-    /* состояние — подсказка для resume, не источник правды (истина — кэш) */
-  }
-}
 function readEnvFile(file) {
   if (!existsSync(file)) return {};
   const values = {};
@@ -141,8 +116,9 @@ function isDirectSource(source) {
 }
 
 /** Supabase: основной источник правды после feat/db-cache (JSON-файл убран из git). */
-const SUPA_URL = (configValue('NEXT_PUBLIC_SUPABASE_URL') ?? '').replace(/\/$/, '');
-const SUPA_KEY = configValue('SUPABASE_SERVICE_KEY') || configValue('NEXT_PUBLIC_SUPABASE_ANON_KEY') || '';
+const SUPA_URL = (configValue('NEXT_PUBLIC_SUPABASE_URL') || configValue('SUPABASE_URL') || '').replace(/\/$/, '');
+const SUPA_KEY = configValue('SUPABASE_SERVICE_KEY') || '';
+if (SUPA_URL || SUPA_KEY) assertStagingSupabase();
 const dbInventoryAvailable = () => Boolean(SUPA_URL && SUPA_KEY);
 
 /**
@@ -153,16 +129,18 @@ const dbInventoryAvailable = () => Boolean(SUPA_URL && SUPA_KEY);
  * одна пагинированная выборка пар (anime_id, episode) страницами по 1000 строк.
  */
 async function readDbCacheInventory(titles) {
+  assertStagingSupabase();
   const slugByAnimeId = new Map();
   for (const title of titles) if (title?.anilistId) slugByAnimeId.set(Number(title.anilistId), title.slug);
   const bySlug = new Map(titles.map((title) => [title.slug, {}]));
   const PAGE = 1000;
+  const seenEpisodes = new Set();
   let directEpisodeCount = 0;
   let offset = 0;
   for (;;) {
     const res = await fetch(
-      SUPA_URL + '/rest/v1/episode_source_urls?status=eq.ok&select=anime_id,episode' +
-        '&order=anime_id.asc,episode.asc',
+      SUPA_URL + '/rest/v1/episode_source_urls?status=eq.ok&select=anime_id,episode,provider' +
+        '&order=anime_id.asc,episode.asc,provider.asc',
       {
         headers: {
           apikey: SUPA_KEY,
@@ -179,11 +157,16 @@ async function readDbCacheInventory(titles) {
     for (const row of rows) {
       const slug = slugByAnimeId.get(Number(row?.anime_id));
       const episode = Number(row?.episode);
-      if (!slug || !Number.isInteger(episode) || episode < 1) continue;
+      const provider = String(row?.provider || '').toLowerCase();
+      if (!slug || !HYDRATION_PROVIDERS.includes(provider) || !Number.isInteger(episode) || episode < 1) continue;
       const bucket = bySlug.get(slug);
       if (!bucket) continue;
-      if (bucket[episode] !== 'cache') {
-        bucket[episode] = 'cache';
+      const providers = bucket[episode] instanceof Set ? bucket[episode] : new Set();
+      providers.add(provider);
+      bucket[episode] = providers;
+      const episodeKey = Number(row.anime_id) + ':' + episode;
+      if (!seenEpisodes.has(episodeKey)) {
+        seenEpisodes.add(episodeKey);
         directEpisodeCount++;
       }
     }
@@ -192,6 +175,87 @@ async function readDbCacheInventory(titles) {
   }
   return { bySlug, directEpisodeCount };
 }
+
+
+
+/**
+ * Проверяет, что найденные ссылки реально дошли до Supabase. Раньше hydrate
+ * считал resolved по ответу API и не замечал, что cacheSet упал/не сохранил:
+ * «нашли 65» выглядело как успех, хотя в БД могло не быть ничего.
+ */
+async function verifyPersistence(foundTasks) {
+  if (!foundTasks.length) {
+    return {
+      ...persistenceStatus({ available: dbInventoryAvailable(), found: 0, saved: 0, checked: 0 }),
+      savedKeys: [], savedProviderKeys: [], providerSourceCounts: {},
+    };
+  }
+  if (!dbInventoryAvailable()) {
+    return {
+      ...persistenceStatus({ available: false, found: foundTasks.length, saved: 0, checked: 0 }),
+      savedKeys: [], savedProviderKeys: [], providerSourceCounts: {},
+    };
+  }
+  const byAnime = new Map();
+  const foundProviders = new Map();
+  for (const task of foundTasks) {
+    const episodes = byAnime.get(task.animeId) ?? new Set();
+    episodes.add(task.episode);
+    byAnime.set(task.animeId, episodes);
+    const key = Number(task.animeId) + ':' + Number(task.episode);
+    const providers = foundProviders.get(key) ?? new Set();
+    for (const provider of task.providers ?? []) providers.add(String(provider));
+    foundProviders.set(key, providers);
+  }
+  const savedProviderKeys = new Set();
+  const providerSourceCounts = {};
+  try {
+    for (const [animeId, episodes] of byAnime) {
+      const list = [...episodes];
+      for (let i = 0; i < list.length; i += 200) {
+        const episodeFilter = 'in.(' + list.slice(i, i + 200).join(',') + ')';
+        const headers = { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY };
+        const urlsRes = await fetch(
+          SUPA_URL + '/rest/v1/episode_source_urls?status=eq.ok&anime_id=eq.' + animeId +
+            '&episode=' + episodeFilter + '&select=anime_id,episode,provider,translation_id',
+          { headers, signal: AbortSignal.timeout(60_000) },
+        );
+        if (!urlsRes.ok) throw new Error('episode_source_urls HTTP ' + urlsRes.status);
+        const urlRows = await urlsRes.json();
+        for (const row of Array.isArray(urlRows) ? urlRows : []) {
+          if (Number(row?.anime_id) !== Number(animeId)) continue;
+          const key = Number(row.anime_id) + ':' + Number(row.episode);
+          const provider = String(row.provider || '');
+          if (!foundProviders.get(key)?.has(provider)) continue;
+          const providerKey = key + ':' + provider;
+          savedProviderKeys.add(providerKey);
+          providerSourceCounts[providerKey] = (providerSourceCounts[providerKey] || 0) + 1;
+        }
+      }
+    }
+    const savedKeys = new Set();
+    for (const task of foundTasks) {
+      const key = Number(task.animeId) + ':' + Number(task.episode);
+      if ((task.providers || []).some((provider) => savedProviderKeys.has(key + ':' + provider))) savedKeys.add(key);
+    }
+    const saved = savedKeys.size;
+    return {
+      ...persistenceStatus({ available: true, found: foundTasks.length, saved, checked: foundTasks.length }),
+      inserted: saved,
+      alreadyExists: 0,
+      savedKeys: [...savedKeys],
+      savedProviderKeys: [...savedProviderKeys],
+      providerSourceCounts,
+    };
+  } catch (error) {
+    return {
+      ...persistenceStatus({ available: true, found: foundTasks.length, saved: 0, checked: 0, error: error instanceof Error ? error.message : String(error) }),
+      savedKeys: [], savedProviderKeys: [], providerSourceCounts: {},
+    };
+  }
+}
+
+
 
 /** Легаси-инвентарь из JSON-файла (self-hosted без Supabase). Файл больше не в git. */
 function readLocalCacheInventory(titles) {
@@ -311,6 +375,8 @@ if (NEEDS_APP && !health.ok) {
 
 mkdirSync('.cache', { recursive: true });
 const allTitles = JSON.parse(readFileSync('lib/data/titles.json', 'utf8'));
+const animeIdBySlug = new Map();
+for (const title of allTitles) if (title?.slug && title?.anilistId) animeIdBySlug.set(String(title.slug), Number(title.anilistId));
 /* Фильтры и граница серий — в scripts/lib/hydrate-plan.mjs (покрыто тестами).
    Граница = число ВЫШЕДШИХ серий: у тайтлов с `episodes: null` (в т.ч. one-piece)
    иначе проверялась бы только первая серия. */
@@ -353,9 +419,9 @@ console.log(
 );
 
 /* Resume-состояние: что уже отработано (ok) и что недавно не нашлось (none/err). */
-let state = RESET_STATE ? { version: 1, updatedAt: 0, tasks: {} } : parseState(readStateFile(STATE_FILE));
-if (RESET_STATE) console.log('Resume state reset: ' + STATE_FILE);
+const providerState = DRY_RUN ? new Map() : await loadActiveProviderState();
 const RETRY_MS = RETRY_MINUTES * 60_000;
+const providerRetryMs = (status) => status === 'no_match' ? RETRY_MS : status === 'disabled' ? 6 * 60 * 60_000 : status === 'rate_limited' ? 60 * 60_000 : status === 'skipped' ? 30 * 60_000 : status === 'success' ? 0 : 60 * 60_000;
 
 const availability = new Map();
 let inventoryErrors = 0;
@@ -533,27 +599,33 @@ for (const title of selectedTitles) {
     ? (EPISODE_FILTER <= title.episodes ? [EPISODE_FILTER] : [])
     : Array.from({ length: title.episodes }, (_, index) => index + 1);
   for (const episode of episodeNumbers) {
-    const hasDirectCache = known?.[episode] === 'cache';
-    // In gaps mode, any state except a direct cache record is a gap.
-    // If inventory failed, attempt all episodes rather than silently omitting the title.
-    if (MODE === 'live' || !hasDirectCache) {
-      /* Resume: не повторяем то, что уже отработало в прошлых прогонах.
-         «ok» отсекает кэш (инвентарь), но если запись истекла по TTL — состояние
-         всё равно скажет, что серия уже заливалась; свежие «пустые» не долбим снова. */
-      if (MODE === 'gaps') {
-        const key = taskKey(title.slug, episode);
-        if (shouldSkipTask(state, key, Date.now(), RETRY_MS)) {
-          if (state.tasks[key]?.s === 'ok') resumeSkipped.resolved++;
-          else resumeSkipped.recentFailure++;
-          continue;
-        }
-      }
-      episodes.push(episode);
+    const present = known?.[episode] instanceof Set
+      ? known[episode]
+      : known?.[episode] === 'cache'
+        ? new Set(HYDRATION_PROVIDERS)
+        : new Set();
+    const missingProviders = MODE === 'live'
+      ? [...HYDRATION_PROVIDERS]
+      : HYDRATION_PROVIDERS.filter((provider) => !present.has(provider));
+    if (!missingProviders.length) {
+      resumeSkipped.resolved++;
+      continue;
     }
+    const currentState = providerState.get(taskKey(title.slug, episode));
+    const dueProviders = MODE === 'live'
+      ? missingProviders
+      : missingProviders.filter((provider) => !currentState?.has(provider));
+    if (!dueProviders.length) {
+      resumeSkipped.recentFailure++;
+      continue;
+    }
+    episodes.push({ episode, providers: dueProviders });
   }
   if (NEWEST_FIRST) episodes.reverse();
   if (episodes.length) plan.push({ slug: title.slug, episodes, favourites: title.favourites });
 }
+
+
 
 // When capped, fill one missing episode per title before moving to the next
 // missing episode of those titles. This keeps a 500-episode batch broad rather
@@ -565,14 +637,14 @@ if (MAX_EPISODES > 0) {
     for (const item of plan) {
       const episode = item.episodes[depth];
       if (episode !== undefined) {
-        allTasks.push({ slug: item.slug, episode, favourites: item.favourites });
+        allTasks.push({ slug: item.slug, episode: episode.episode, providers: episode.providers, favourites: item.favourites });
       }
     }
   }
 } else {
   for (const item of plan) {
     for (const episode of item.episodes) {
-      allTasks.push({ slug: item.slug, episode, favourites: item.favourites });
+      allTasks.push({ slug: item.slug, episode: episode.episode, providers: episode.providers, favourites: item.favourites });
     }
   }
 }
@@ -611,7 +683,7 @@ const planSummary = {
 };
 writeFileSync('.cache/hydrate-plan.json', JSON.stringify({
   ...planSummary,
-  tasks: tasks.map(({ slug, episode }) => ({ slug, episode })),
+  tasks: tasks.map(({ slug, episode, providers }) => ({ slug, episode, providers })),
 }, null, 2));
 
 console.log('Planned: ' + planSummary.plannedTitles + ' titles / ' + tasks.length + ' episodes.');
@@ -631,19 +703,34 @@ if (inventoryErrors > 0) {
 if (DRY_RUN) {
   console.log('DRY RUN: provider resolution was not started.');
   console.log('Sample: ' + tasks.slice(0, 12).map((task) => task.slug + ':' + task.episode).join(', '));
+  writeFileSync('.cache/hydrate-report.json', JSON.stringify({
+    ...planSummary,
+    status: 'dry_run',
+    usefulWork: false,
+    completedEpisodes: 0,
+    plannedEpisodes: tasks.length,
+    processedEpisodes: 0,
+    resolvedEpisodes: 0,
+    savedEpisodes: 0,
+    persistence: { status: 'skipped', checked: 0, saved: 0 },
+    note: 'Dry-run: provider resolution and persistence were not started.',
+  }, null, 2));
 } else {
   let done = 0;
   let resolved = 0;
   let noSource = 0;
   let requestErrors = 0;
   let sourcesFound = 0;
+  let unmappedFound = 0;
   const providerCounts = {};
   const failures = [];
   const queue = [...tasks];
   const startedAt = Date.now();
   const runStartedAt = startedAt;
   let stopping = false;
-  let lastStateSave = 0;
+  let providerStateWriteErrors = 0;
+  let pendingProviderStates = [];
+  let stateFlushChain = Promise.resolve();
 
   /* Ctrl+C: перестаём брать новые задачи, дожидаемся in-flight, сохраняем состояние.
      Без этого прерванный на 40-й тысяче прогон терял бы всю информацию о «пустых»
@@ -656,52 +743,111 @@ if (DRY_RUN) {
   process.on('SIGINT', () => onSignal('SIGINT'));
   process.on('SIGTERM', () => onSignal('SIGTERM'));
 
+  const taskReports = [];
+  const foundTasks = [];
+  const retryAtFor = (status, at = Date.now()) => {
+    const delay = providerRetryMs(status);
+    return delay > 0 ? new Date(at + delay).toISOString() : null;
+  };
+  async function flushProviderStates() {
+    if (!pendingProviderStates.length) return;
+    const batch = pendingProviderStates.splice(0, 100);
+    stateFlushChain = stateFlushChain.then(async () => {
+      await upsertProviderStates(batch);
+    }).catch((error) => {
+      providerStateWriteErrors++;
+      console.error('Provider state write failed: ' + redact(error));
+    });
+    await stateFlushChain;
+  }
+  function queueProviderState(task, providerId, status, sourceCount = 0, error = null, checkedAt = new Date().toISOString()) {
+    const animeId = animeIdBySlug.get(String(task.slug)) || null;
+    pendingProviderStates.push({
+      slug: task.slug,
+      anime_id: animeId,
+      episode: task.episode,
+      provider_id: providerId,
+      status,
+      source_count: sourceCount,
+      checked_at: checkedAt,
+      retry_after: retryAtFor(status, Date.parse(checkedAt)),
+      last_error: error ? redact(error) : null,
+      run_key: String(process.env.GITHUB_RUN_ID || 'local') + ':' + String(process.env.GITHUB_RUN_ATTEMPT || '1'),
+    });
+  }
   async function resolveTask(task) {
-    const url = BASE + '/api/providers/' + encodeURIComponent(task.slug) + '/' + task.episode + '?live=1';
+    const providersToCheck = [...new Set((task.providers || HYDRATION_PROVIDERS).filter((id) => HYDRATION_PROVIDERS.includes(id)))];
+    if (!providersToCheck.length) return;
+    const url = BASE + '/api/providers/' + encodeURIComponent(task.slug) + '/' + task.episode +
+      '?live=1&providers=' + encodeURIComponent(providersToCheck.join(','));
     const backfillToken = BACKFILL_TOKEN();
     const result = await fetchJson(url, TIMEOUT_MS, backfillToken ? { 'x-backfill-token': backfillToken } : undefined);
-    const key = taskKey(task.slug, task.episode);
+    const checkedAt = new Date().toISOString();
     if (!result.ok || !result.body) {
       requestErrors++;
-      markTask(state, key, 'err', Date.now());
+      for (const providerId of providersToCheck) {
+        queueProviderState(task, providerId, result.status === 429 ? 'rate_limited' : 'unavailable', 0, result.error, checkedAt);
+      }
       if (failures.length < 1000) failures.push({
-        slug: task.slug,
-        episode: task.episode,
-        kind: 'request-error',
-        error: result.error,
+        slug: task.slug, episode: task.episode, kind: 'request-error',
+        providers: providersToCheck, error: redact(result.error),
       });
       return;
     }
 
-    // ?live=1 disables cache and URL-template synthesis on the server. Only an exact
-    // provider/bridge result can count as a filled episode.
     const directSources = (Array.isArray(result.body.sources) ? result.body.sources : [])
       .filter((source) =>
         source &&
+        providersToCheck.includes(String(source.providerId || '')) &&
         source.providerId !== 'demo' &&
         !source.guessed &&
         !source.synthesized &&
         !/:s\d+$/.test(String(source.id ?? '')),
       );
+    const providerReports = reportsFromResponse(result.body).filter((report) => providersToCheck.includes(report.id));
+    taskReports.push({ slug: task.slug, episode: task.episode, reports: providerReports });
+    const countsByProvider = new Map();
+    for (const source of directSources) {
+      const providerId = String(source.providerId);
+      countsByProvider.set(providerId, (countsByProvider.get(providerId) || 0) + 1);
+      providerCounts[providerId] = (providerCounts[providerId] ?? 0) + 1;
+    }
+    const reportsByProvider = new Map(providerReports.map((report) => [report.id, report]));
+    const animeId = animeIdBySlug.get(String(task.slug));
     if (directSources.length) {
       resolved++;
       sourcesFound += directSources.length;
-      markTask(state, key, 'ok', Date.now());
-      for (const source of directSources) {
-        const provider = String(source.providerId ?? 'unknown');
-        providerCounts[provider] = (providerCounts[provider] ?? 0) + 1;
-      }
+      if (!animeId) unmappedFound++;
+      foundTasks.push({
+        slug: task.slug, episode: task.episode, animeId,
+        providers: [...countsByProvider.keys()], preexisting: false,
+      });
     } else {
       noSource++;
-      markTask(state, key, 'none', Date.now());
-      if (failures.length < 1000) failures.push({
-        slug: task.slug,
-        episode: task.episode,
-        kind: 'no-direct-source',
-        providerErrors: result.body.errors ?? {},
-      });
     }
+    for (const providerId of providersToCheck) {
+      const sourceCount = countsByProvider.get(providerId) || 0;
+      const report = reportsByProvider.get(providerId);
+      const status = sourceCount > 0
+        ? animeId ? 'success' : 'unavailable'
+        : report?.status && report.status !== 'skipped'
+          ? report.status
+          : 'error';
+      queueProviderState(
+        task, providerId, status, sourceCount,
+        sourceCount > 0
+          ? animeId ? null : 'No AniList ID mapping; cannot verify/persist this episode.'
+          : report?.reason || 'Provider returned no direct source/status.',
+        checkedAt,
+      );
+    }
+    if (!directSources.length && failures.length < 1000) failures.push({
+      slug: task.slug, episode: task.episode, kind: 'no-direct-source', providers: providersToCheck,
+      providerErrors: Object.fromEntries(Object.entries(result.body.errors ?? {}).filter(([id]) => providersToCheck.includes(id)).map(([id, error]) => [id, redact(error)])),
+      providerStatuses: providerReports.map((report) => report.id + ':' + report.status),
+    });
   }
+
 
   const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, tasks.length)) }, async () => {
     while (queue.length && !stopping) {
@@ -716,21 +862,20 @@ if (DRY_RUN) {
         await resolveTask(task);
       } catch (error) {
         requestErrors++;
+        const checkedAt = new Date().toISOString();
+        for (const providerId of task.providers || HYDRATION_PROVIDERS) {
+          if (HYDRATION_PROVIDERS.includes(providerId)) queueProviderState(task, providerId, 'error', 0, error, checkedAt);
+        }
+        if (pendingProviderStates.length >= 100) await flushProviderStates();
         if (failures.length < 1000) failures.push({
           slug: task.slug,
           episode: task.episode,
           kind: 'request-error',
-          error: String(error),
+          error: redact(error),
         });
       }
       done++;
-      /* Состояние пишем не на каждую задачу (128k файловых записей), а раз в 5 с
-         и на каждом 50-м эпизоде — потери при жёстком kill минимальны. */
-      const now = Date.now();
-      if (now - lastStateSave > 5000) {
-        lastStateSave = now;
-        saveStateFile(STATE_FILE, state);
-      }
+      if (pendingProviderStates.length >= 100) await flushProviderStates();
       if (DELAY_MS) await sleep(DELAY_MS);
       if (done % 50 === 0 || done === tasks.length) {
         const elapsed = (Date.now() - startedAt) / 1000;
@@ -749,7 +894,7 @@ if (DRY_RUN) {
   });
   await Promise.all(workers);
   console.log('');
-  saveStateFile(STATE_FILE, pruneState(state, Date.now()));
+  await flushProviderStates();
 
   if (resolved > 0 && SETTLE_MS) {
     console.log('Waiting ' + SETTLE_MS + ' ms for the server to finish cache writes…');
@@ -757,19 +902,79 @@ if (DRY_RUN) {
   }
 
   const durationSeconds = Math.round((Date.now() - startedAt) / 1000);
+  const providerDiagnostics = aggregateProviderReports(taskReports);
+  const providerStatusCounts = providerDiagnostics.statusCounts;
+  const providerErrors = ['error', 'timeout', 'rate_limited', 'unavailable'].reduce(
+    (sum, status) => sum + Number(providerStatusCounts[status] ?? 0),
+    0,
+  );
+  const persistence = await verifyPersistence(foundTasks.filter((task) => task.animeId));
+  const savedProviderKeys = new Set(persistence.savedProviderKeys ?? []);
+  const providerSourceCounts = persistence.providerSourceCounts ?? {};
+  const stateNow = new Date().toISOString();
+  for (const task of foundTasks) {
+    for (const providerId of task.providers) {
+      const providerKey = Number(task.animeId) + ':' + Number(task.episode) + ':' + providerId;
+      if (savedProviderKeys.has(providerKey)) {
+        queueProviderState(task, providerId, 'success', Number(providerSourceCounts[providerKey]) || 1, null, stateNow);
+      } else {
+        queueProviderState(task, providerId, 'unavailable', 0, 'Direct result was not verified in episode_source_urls.', stateNow);
+      }
+    }
+  }
+  await flushProviderStates();
+  const persistenceForReport = { ...persistence };
+  delete persistenceForReport.savedKeys;
+  delete persistenceForReport.savedProviderKeys;
+  delete persistenceForReport.providerSourceCounts;
+  const interrupted = stopping || done < tasks.length;
+  const status = interrupted
+    ? 'interrupted'
+    : providerStateWriteErrors > 0
+      ? 'failed'
+      : tasks.length === 0
+      ? 'complete'
+      : persistence.status === 'failed' || unmappedFound > 0 || (requestErrors > 0 && resolved === 0)
+        ? 'failed'
+        : resolved === 0
+          ? providerErrors > 0
+            ? 'failed'
+            : providerStatusCounts.disabled > 0
+              ? 'disabled'
+              : 'no_work'
+          : persistence.status === 'partial' || requestErrors > 0 || providerErrors > 0 || persistence.status === 'unverified'
+            ? 'partial'
+            : 'success';
   const report = {
     ...planSummary,
     generatedAt: new Date().toISOString(),
     dryRun: false,
-    interrupted: stopping || done < tasks.length,
+    status,
+    usefulWork: persistence.saved > 0,
+    interrupted,
     completedEpisodes: done,
     plannedEpisodes: tasks.length,
+    processedEpisodes: done,
     resolvedEpisodes: resolved,
     unresolvedEpisodes: noSource,
     requestErrors,
+    providerErrors,
+    unmappedFound,
+    providerDisabled: providerStatusCounts.disabled,
+    noMatchChecks: providerStatusCounts.no_match,
     directSourcesFound: sourcesFound,
+    savedEpisodes: persistence.saved,
+    savedProviderResults: savedProviderKeys.size,
+    providerStateWriteErrors,
+    insertedEpisodes: persistence.inserted ?? null,
+    alreadyExistsEpisodes: persistence.alreadyExists ?? null,
+    insertedApproximate: inventoryErrors > 0 || foundTasks.some((task) => !availability.has(task.slug)),
+    persistence: persistenceForReport,
     providerCounts,
+    providerStatusCounts,
+    providerDiagnostics: providerDiagnostics.byProvider,
     durationSeconds,
+    elapsedSeconds: durationSeconds,
     throughputEpsPerSec: durationSeconds > 0 ? Number((done / durationSeconds).toFixed(2)) : null,
     unresolvedSample: failures.slice(0, 100),
     unresolvedTruncated: Math.max(0, failures.length - 100),
@@ -780,14 +985,19 @@ if (DRY_RUN) {
     (report.interrupted ? ' [прервано, осталось ' + (tasks.length - done) + ']' : ''));
   console.log('Providers: ' + JSON.stringify(providerCounts));
   console.log('Throughput: ' + (report.throughputEpsPerSec ?? 0) + ' eps/s · ' + durationSeconds + ' s');
-  console.log('Report: .cache/hydrate-report.json · state: ' + STATE_FILE);
+  console.log('Report: .cache/hydrate-report.json · durable state: Supabase provider_hydration_state.');
 
   if (report.interrupted) {
     process.exitCode = 130;
-  } else if (tasks.length > 0 && resolved === 0) {
+  } else if (status === 'failed' || status === 'partial') {
+    if (persistence.status === 'failed' || persistence.status === 'partial' || persistence.status === 'unverified') {
+      console.error('Found sources were not fully persisted: ' + JSON.stringify(persistenceForReport));
+    }
+    if (requestErrors > 0) console.error('Hydrate had request errors: ' + requestErrors);
+    if (providerErrors > 0) console.error('Provider errors/timeouts/rate-limits: ' + providerErrors);
+    process.exitCode = 1;
+  } else if (status === 'disabled' || status === 'no_work') {
     console.error('No direct source was found. Check bridge health, provider tokens and upstream access.');
     process.exitCode = 2;
-  } else if (requestErrors > 0) {
-    process.exitCode = 1;
   }
 }

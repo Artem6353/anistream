@@ -28,15 +28,16 @@ concurrency:
 
 jobs:
   migrate:
+    if: ${{ inputs.apply != true }}
     name: Inspect or migrate the provider cache
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Read-only migration inventory
         id: inventory

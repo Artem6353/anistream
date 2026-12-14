@@ -2,21 +2,6 @@ name: Episode coverage report
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/episode-coverage-report.yml'
-      - 'scripts/audit-episode-coverage.mjs'
-      - 'scripts/episode-coverage-core.mjs'
-      - 'tests/episode-coverage.test.ts'
-      - 'lib/data/titles.json'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/episode-coverage-report.yml'
-      - 'scripts/audit-episode-coverage.mjs'
-      - 'scripts/episode-coverage-core.mjs'
-      - 'lib/data/titles.json'
 
 permissions:
   contents: read
@@ -31,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
       # В PR/пуше отчёт строится из Supabase (feat/db-cache): файлового кэша в git нет.
       # Без секретов (форк) скрипт упадёт с понятным сообщением — это ожидаемо.
       - name: Build coverage report (read-only)
@@ -97,7 +82,7 @@ jobs:
           }));
           NODE
       # if-no-files-found: error падал на feat/db-cache, где отчёт не строится без файла кэша.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: hashFiles('.cache/episode-coverage-report.json') != ''
         with:
           name: episode-coverage-report

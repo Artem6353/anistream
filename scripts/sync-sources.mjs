@@ -33,8 +33,9 @@
  *   node scripts/sync-sources.mjs --mode title --slug one-piece
  *   node scripts/sync-sources.mjs --report
  */
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { isDoneRecently, markDone, parseDone, serializeDone } from './lib/sync-checkpoint.mjs';
+import { parseRetryAfter } from './lib/rate-limit.mjs';
 
 const FILE = process.env.TITLES_FILE ?? 'lib/data/titles.json';
 const CHECKPOINT = process.env.CHECKPOINT_FILE ?? '.cache/sync-sources-checkpoint.json';
@@ -62,22 +63,67 @@ const SLEEP_MS = Number(process.env.KODIK_SLEEP_MS ?? 1000);
 const PAGE_LIMIT = Number(process.env.KODIK_PAGE_LIMIT ?? 200);
 const MAX_EPISODE_URLS = Number(process.env.MAX_EPISODE_URLS ?? 1200);
 const MAX_ATTEMPTS = Number(process.env.MAX_ATTEMPTS ?? 5);
+const MAX_PAGES = Number(process.env.KODIK_MAX_PAGES ?? 1000);
 const QUERY_TYPES = process.env.KODIK_TYPES ?? 'anime';
 const ONGOING_ONLY = (process.env.SCOPE ?? '').toLowerCase() === 'ongoing';
 const LIMIT = Number(argVal('limit', process.env.LIMIT ?? 0));
+if (!Number.isInteger(LIMIT) || LIMIT < 0) {
+  console.error('::error::invalid --limit: ' + argVal('limit', process.env.LIMIT ?? 0));
+  process.exit(2);
+}
+for (const [name, value, min] of [
+  ['KODIK_SLEEP_MS', SLEEP_MS, 0],
+  ['KODIK_PAGE_LIMIT', PAGE_LIMIT, 1],
+  ['MAX_EPISODE_URLS', MAX_EPISODE_URLS, 0],
+  ['MAX_ATTEMPTS', MAX_ATTEMPTS, 1],
+  ['KODIK_MAX_PAGES', MAX_PAGES, 1],
+]) {
+  if (!Number.isFinite(value) || value < min) {
+    console.error('::error::invalid ' + name + ': ' + String(value));
+    process.exit(2);
+  }
+}
+if (!['bulk', 'title'].includes(MODE)) {
+  console.error('::error::unsupported mode: ' + MODE + ' (expected bulk|title)');
+  process.exit(2);
+}
 /* Онгоинг перепроверяем не реже раза в 6 часов: иначе новая серия не попадёт
    в БД до ручного сброса чекпоинта. 0 отключает TTL (перепроверять каждый запуск). */
-const TITLE_TTL_MINUTES = Math.max(0, Number(process.env.SYNC_TITLE_TTL_MINUTES ?? 360));
+const TITLE_TTL_MINUTES = Number(process.env.SYNC_TITLE_TTL_MINUTES ?? 360);
+if (!Number.isFinite(TITLE_TTL_MINUTES) || TITLE_TTL_MINUTES < 0) {
+  console.error('::error::invalid SYNC_TITLE_TTL_MINUTES: ' + String(TITLE_TTL_MINUTES));
+  process.exit(2);
+}
 const TITLE_TTL_MS = TITLE_TTL_MINUTES * 60_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(...a);
+const redact = (value) => String(value ?? '')
+  .replace(/([?&](?:token|key|apikey|access_token|secret)=)[^&\s]+/gi, '$1[redacted]')
+  .replace(/("?(?:token|key|apikey|access_token|secret)"?\s*[:=]\s*"?)[^"',}\s]+/gi, '$1[redacted]')
+  .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+/gi, 'Bearer [redacted]')
+  .slice(0, 300);
+
+/* Единое состояние провайдера: отсутствие токена — это disabled, а не success. */
+const providerState = {
+  id: 'kodik',
+  status: TOKEN ? 'skipped' : 'disabled',
+  reason: TOKEN ? '' : 'KODIK_TOKEN is not set',
+  requests: 0,
+  errors: 0,
+  matched: 0,
+  rateLimited: false,
+  timedOut: false,
+  authRejected: false,
+  lastError: null,
+};
 
 /* --------------------------------- HTTP ---------------------------------- */
 
 function retryAfterSeconds(res, attempt) {
-  const raw = Number(res.headers.get('retry-after'));
-  if (Number.isFinite(raw) && raw > 0) return Math.min(120, raw);
+  const raw = parseRetryAfter(res.headers.get('retry-after'));
+  /* Retry-After — требование сервера; не урезаем его нашим backoff. */
+  if (raw !== null) return raw / 1000;
   return Math.min(60, 2 * 2 ** attempt);
 }
 
@@ -85,6 +131,7 @@ async function kodik(endpoint, payload) {
   const body = new URLSearchParams({ token: TOKEN, ...payload });
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     let res;
+    providerState.requests++;
     try {
       res = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
@@ -93,23 +140,40 @@ async function kodik(endpoint, payload) {
         signal: AbortSignal.timeout(30_000),
       });
     } catch (e) {
+      providerState.errors++;
+      providerState.lastError = e instanceof Error ? e.message : String(e);
+      if (/timeout|abort/i.test(providerState.lastError)) providerState.timedOut = true;
       const wait = Math.min(60, 2 * 2 ** attempt) * 1000;
-      log(`  [kodik] ${e.message}, повтор через ${wait / 1000} с`);
+      log(`  [kodik] ${providerState.lastError}, повтор через ${wait / 1000} с`);
       await sleep(wait);
       continue;
     }
     if (res.status === 429 || res.status >= 500) {
+      providerState.errors++;
+      providerState.lastError = 'HTTP ' + res.status;
+      if (res.status === 429) providerState.rateLimited = true;
       const wait = retryAfterSeconds(res, attempt) * 1000;
       log(`  [kodik] HTTP ${res.status}, ждём ${wait / 1000} с (Retry-After)`);
       await sleep(wait);
       continue;
     }
     if (res.status === 401 || res.status === 403) {
+      providerState.errors++;
+      providerState.authRejected = true;
+      providerState.lastError = 'HTTP ' + res.status;
       throw new Error(`Kodik отклонил токен (HTTP ${res.status}). Нужен собственный KODIK_TOKEN; с дата-центр IP Kodik часто блокирует доступ.`);
     }
-    if (!res.ok) throw new Error(`Kodik HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    if (!res.ok) {
+      providerState.errors++;
+      providerState.lastError = 'HTTP ' + res.status;
+      throw new Error(`Kodik HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    }
     const json = await res.json().catch(() => null);
-    if (!json || json.error) throw new Error(`Kodik error: ${JSON.stringify(json?.error ?? json).slice(0, 200)}`);
+    if (!json || json.error) {
+      providerState.errors++;
+      providerState.lastError = 'invalid provider response';
+      throw new Error(`Kodik error: ${JSON.stringify(json?.error ?? json).slice(0, 200)}`);
+    }
     return json;
   }
   throw new Error('Kodik: лимит повторов исчерпан (429/5xx)');
@@ -120,7 +184,10 @@ async function kodik(endpoint, payload) {
 const abs = (u) => (!u ? null : String(u).startsWith('//') ? `https:${u}` : String(u));
 
 function materialsOf(body) {
-  return Array.isArray(body?.results) ? body.results : [];
+  /* Пустой results=[] — честный no_match; отсутствие results — битый ответ,
+     который нельзя трактовать как «источников нет» и помечать живые строки dead. */
+  if (!body || !Array.isArray(body.results)) throw new Error('Kodik response without results array');
+  return body.results;
 }
 
 function episodeLinks(material) {
@@ -183,7 +250,7 @@ async function supaUpsert(table, conflict, rows) {
 
 /** Пометить источники тайтла, которых больше нет в ответе провайдера, как dead. */
 async function markDead(animeId, provider, aliveKeys) {
-  if (DRY_RUN || !SUPA_URL || !SUPA_KEY || !aliveKeys.size) return;
+  if (DRY_RUN || !SUPA_URL || !SUPA_KEY) return;
   const res = await fetch(
     `${SUPA_URL}/rest/v1/episode_sources?anime_id=eq.${animeId}&provider=eq.${provider}&select=translation_id`,
     { headers: { apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}` }, signal: AbortSignal.timeout(20_000) },
@@ -213,8 +280,16 @@ async function markDead(animeId, provider, aliveKeys) {
 /* -------------------------------- каталог -------------------------------- */
 
 function loadTitles() {
-  const titles = JSON.parse(readFileSync(FILE, 'utf8'));
-  return titles.filter((t) => t.slug && !t.hidden && (ONGOING_ONLY ? t.status === 'ongoing' : t.status !== 'upcoming'));
+  let titles;
+  try {
+    titles = JSON.parse(readFileSync(FILE, 'utf8'));
+  } catch (error) {
+    throw new Error('catalog ' + FILE + ' is not valid JSON: ' + (error instanceof Error ? error.message : String(error)));
+  }
+  if (!Array.isArray(titles)) throw new Error('catalog ' + FILE + ' must be a JSON array');
+  const bad = titles.find((t) => !t || typeof t !== 'object' || !t.slug);
+  if (bad) throw new Error('catalog ' + FILE + ' contains a row without slug');
+  return titles.filter((t) => !t.hidden && (ONGOING_ONLY ? t.status === 'ongoing' : t.status !== 'upcoming'));
 }
 
 const shikimoriIdOf = (t) => {
@@ -224,9 +299,14 @@ const shikimoriIdOf = (t) => {
 
 function loadCheckpoint() {
   try {
-    return JSON.parse(readFileSync(CHECKPOINT, 'utf8'));
-  } catch {
-    return { cursor: null, done: [], at: null };
+    const parsed = JSON.parse(readFileSync(CHECKPOINT, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('checkpoint must be an object');
+    return parsed;
+  } catch (error) {
+    if (existsSync(CHECKPOINT)) {
+      console.warn('::warning::чекпоинт sync-sources повреждён, начинаю с чистого курсора: ' + (error instanceof Error ? error.message : String(error)));
+    }
+    return { cursor: null, done: [], at: null, reset: true };
   }
 }
 function saveCheckpoint(cp) {
@@ -235,7 +315,9 @@ function saveCheckpoint(cp) {
   cp.at = new Date().toISOString();
   const done = cp.done instanceof Map ? cp.done : parseDone(cp.done);
   cp.done = serializeDone(done, Date.now());
-  writeFileSync(CHECKPOINT, JSON.stringify(cp));
+  const tmp = CHECKPOINT + '.tmp';
+  writeFileSync(tmp, JSON.stringify(cp));
+  renameSync(tmp, CHECKPOINT);
 }
 
 /* ------------------------------- запись тайтла ---------------------------- */
@@ -298,6 +380,7 @@ async function runBulk() {
   let sourcesWritten = 0;
   let urlsWritten = 0;
   const seenMaterials = new Set();
+  let complete = false;
 
   for (;;) {
     const payload = { limit: String(PAGE_LIMIT), types: QUERY_TYPES, with_episodes_data: 'true' };
@@ -305,7 +388,10 @@ async function runBulk() {
     const body = await kodik('/list', payload);
     pages++;
     const materials = materialsOf(body);
-    if (!materials.length) break;
+    if (!materials.length) {
+      complete = true;
+      break;
+    }
 
     const srcBatch = [];
     const urlBatch = [];
@@ -320,7 +406,7 @@ async function runBulk() {
         const rows = rowsFor(t.anilistId, 'kodik', m);
         srcBatch.push(...rows.sources);
         urlBatch.push(...rows.urls);
-        if (rows.sources.length) matched++;
+        if (rows.sources.length) { matched++; providerState.matched++; }
       }
     }
     sourcesWritten += await supaUpsert('episode_sources', 'anime_id,provider,translation_id', srcBatch);
@@ -330,17 +416,26 @@ async function runBulk() {
     cp.cursor = cursor;
     saveCheckpoint(cp);
     log(`  стр ${pages}: материалов ${materials.length}, совпало ${matched}, записано ${sourcesWritten}+${urlsWritten}`);
-    if (!cursor) break;
+    if (!cursor) {
+      complete = true;
+      break;
+    }
     if (LIMIT && pages >= LIMIT) {
-      log(`  достигнут лимит страниц LIMIT=${LIMIT}`);
+      log(`  достигнут лимит страниц LIMIT=${LIMIT} — курсор сохранён для продолжения`);
+      break;
+    }
+    if (pages >= MAX_PAGES) {
+      log(`::warning::достигнут KODIK_MAX_PAGES=${MAX_PAGES} — курсор сохранён, проход не завершён`);
       break;
     }
     await sleep(SLEEP_MS);
   }
 
-  cp.cursor = null; // проход завершён — следующий запуск с начала
+  /* При лимите страниц курсор НЕ сбрасываем: следующий запуск продолжит
+     с этого места, а не начнёт проход заново. */
+  if (complete) cp.cursor = null;
   saveCheckpoint(cp);
-  return { pages, matched, sourcesWritten, urlsWritten };
+  return { pages, matched, sourcesWritten, urlsWritten, complete, truncated: !complete && pages >= MAX_PAGES };
 }
 
 async function runTitles() {
@@ -364,7 +459,7 @@ async function runTitles() {
   for (const t of plan) {
     const sid = shikimoriIdOf(t);
     const body = await kodik('/search', { shikimori_id: sid, limit: '20', with_episodes_data: 'true' }).catch((e) => {
-      log(`  [${t.slug}] ${e.message}`);
+      log(`  [${t.slug}] ${redact(e.message)}`);
       return null;
     });
     await sleep(SLEEP_MS);
@@ -378,7 +473,7 @@ async function runTitles() {
       srcBatch.push(...rows.sources);
       urlBatch.push(...rows.urls);
       for (const s of rows.sources) alive.add(s.translation_id);
-      if (rows.sources.length) matched++;
+      if (rows.sources.length) { matched++; providerState.matched++; }
     }
     sourcesWritten += await supaUpsert('episode_sources', 'anime_id,provider,translation_id', srcBatch);
     urlsWritten += await supaUpsert('episode_source_urls', 'anime_id,provider,translation_id,episode', urlBatch);
@@ -392,38 +487,81 @@ async function runTitles() {
   return { matched, sourcesWritten, urlsWritten };
 }
 
-function report() {
-  const titles = loadTitles();
+function providerSnapshot() {
+  let status = providerState.status;
+  if (!TOKEN) status = 'disabled';
+  else if (providerState.authRejected) status = 'unavailable';
+  else if (providerState.rateLimited && providerState.matched === 0) status = 'rate_limited';
+  else if (providerState.timedOut && providerState.matched === 0) status = 'timeout';
+  else if (providerState.errors > 0 && providerState.matched === 0) status = 'error';
+  else if (providerState.matched > 0) status = 'success';
+  else if (providerState.requests > 0) status = 'no_match';
+  return {
+    ...providerState,
+    status,
+    tokenPresent: Boolean(TOKEN),
+    lastError: providerState.lastError ? redact(providerState.lastError) : null,
+  };
+}
+
+function report(extra = {}) {
+  let titles = [];
+  try { titles = loadTitles(); } catch { /* отчёт всё равно должен записаться */ }
+  const provider = providerSnapshot();
+  const checkpointState = loadCheckpoint();
+  const sourcesWritten = Number(extra.sourcesWritten ?? 0);
+  const urlsWritten = Number(extra.urlsWritten ?? 0);
   const out = {
     generatedAt: new Date().toISOString(),
     mode: MODE,
+    status: extra.status ?? 'unknown',
+    usefulWork: Boolean(extra.usefulWork ?? (!DRY_RUN && sourcesWritten + urlsWritten > 0)),
     eligibleTitles: titles.length,
     withShikimoriId: titles.filter((t) => shikimoriIdOf(t)).length,
     ongoing: titles.filter((t) => t.status === 'ongoing').length,
     kodikToken: Boolean(TOKEN),
     supabase: Boolean(SUPA_URL && SUPA_KEY),
-    checkpoint: loadCheckpoint().at,
+    checkpoint: checkpointState.at,
+    checkpointReset: Boolean(checkpointState.reset),
     titleTtlMinutes: TITLE_TTL_MINUTES,
     maxEpisodeUrlsPerTranslation: MAX_EPISODE_URLS,
+    limited: LIMIT > 0,
+    ...extra,
+    provider,
   };
   mkdirSync('.cache', { recursive: true });
   writeFileSync(REPORT_FILE, JSON.stringify(out, null, 2));
   log(`\n=== Отчёт sync-sources ===\n${JSON.stringify(out, null, 2)}\nфайл: ${REPORT_FILE}`);
+  return out;
 }
 
 if (REPORT_ONLY) {
-  report();
+  /* Не перезаписываем отчёт окружением шага report: там нет KODIK_TOKEN, и
+     прежняя версия всегда показывала kodikToken=false даже после успешного sync. */
+  try {
+    const saved = JSON.parse(readFileSync(REPORT_FILE, 'utf8'));
+    log(`\n=== Отчёт sync-sources (сохранённый) ===\n${JSON.stringify(saved, null, 2)}\nфайл: ${REPORT_FILE}`);
+  } catch {
+    log('::warning::отчёт sync-sources ещё не сформирован');
+  }
   process.exit(0);
 }
+try {
+  loadTitles();
+} catch (error) {
+  console.error('::error::' + redact(error instanceof Error ? error.message : String(error)));
+  report({ status: 'failed', usefulWork: false, error: redact(error instanceof Error ? error.message : String(error)) });
+  process.exit(1);
+}
 if (!TOKEN) {
-  log('KODIK_TOKEN не задан — провайдер остаётся пустым, воркер ничего не ломает (ТЗ 1.6.6).');
+  log('KODIK_TOKEN не задан — провайдер остаётся disabled, воркер ничего не ломает (ТЗ 1.6.6).');
   log('Токен выдаёт Kodik разработчикам; автоподбор публичных токенов в продакшен-пути не используется.');
-  report();
+  report({ status: 'disabled', usefulWork: false });
   process.exit(2);
 }
 if (!SUPA_URL || !SUPA_KEY) {
   log('NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_KEY не заданы — записывать некуда.');
-  report();
+  report({ status: 'unavailable', usefulWork: false });
   process.exit(2);
 }
 
@@ -431,10 +569,30 @@ const started = Date.now();
 log(`sync-sources: mode=${MODE}${DRY_RUN ? ' (dry-run)' : ''} · API ${API_BASE}`);
 try {
   const res = MODE === 'bulk' ? await runBulk() : await runTitles();
-  log(`\nготово за ${((Date.now() - started) / 1000).toFixed(0)} с: ${JSON.stringify(res)}`);
-  report();
+  const provider = providerSnapshot();
+  const usefulWork = !DRY_RUN && (Number(res.sourcesWritten) + Number(res.urlsWritten) > 0);
+  const status = DRY_RUN
+    ? 'dry_run'
+    : provider.status === 'error' || provider.status === 'timeout' || provider.status === 'rate_limited' || provider.status === 'unavailable'
+      ? 'failed'
+      : res.truncated || (provider.errors > 0 && usefulWork)
+        ? 'partial'
+        : provider.errors > 0
+          ? 'failed'
+          : usefulWork
+            ? 'success'
+            : 'no_work';
+  log(`\nготово за ${((Date.now() - started) / 1000).toFixed(0)} с: ${JSON.stringify(res)} · status=${status}`);
+  report({ ...res, status, usefulWork, elapsedSeconds: Math.round((Date.now() - started) / 100) / 10 });
+  if (status === 'failed' || status === 'partial') process.exit(1);
+  if (status === 'no_work') {
+    console.error('sync-sources: ни одного источника/URL не записано — это не success.');
+    process.exit(2);
+  }
 } catch (e) {
-  log(`::error::sync-sources упал: ${e.message}`);
-  report();
+  providerState.errors++;
+  providerState.lastError = e instanceof Error ? e.message : String(e);
+  log(`::error::sync-sources упал: ${redact(e.message)}`);
+  report({ status: 'failed', usefulWork: false, error: redact(e.message) });
   process.exit(1);
 }

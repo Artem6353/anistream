@@ -10,9 +10,6 @@ name: Supabase storage monitor (daily)
 # работать, но в сообщении это видно.
 
 on:
-  schedule:
-    # 05:30 UTC = 08:30 МСК, до утренних отчётов.
-    - cron: '30 5 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -28,13 +25,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - run: npm ci --no-audit --no-fund
@@ -69,7 +66,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: db-size-${{ github.run_id }}
           path: |

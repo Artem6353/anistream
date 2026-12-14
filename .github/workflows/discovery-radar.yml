@@ -1,0 +1,47 @@
+name: AniNova Discovery Radar
+
+on:
+  schedule:
+    - cron: "10 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Candidate budget for this pass (200-500)"
+        type: choice
+        default: "300"
+        options: ["200", "300", "400", "500"]
+
+concurrency:
+  group: aninova-discovery-radar
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  radar:
+    name: Metadata-only anime and comics discovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Run staging-only Radar
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          RADAR_LIMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.limit || '300' }}
+        run: node scripts/discovery/radar.mjs --limit "$RADAR_LIMIT"

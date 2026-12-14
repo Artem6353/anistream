@@ -4,8 +4,6 @@ name: Sync airing schedule (AniList → Supabase)
 # Vercel. Причина: AniList даёт 90 запросов/мин по IP, а IP у Vercel общие —
 # /schedule стабильно ловил 429 и показывал демо-неделю.
 on:
-  schedule:
-    - cron: "*/30 * * * *" # каждые 30 минут: окно −2…+8 дней
   workflow_dispatch: # ручной прогон после деплоя/миграции
 
 # Два параллельных прогона писали бы одни и те же строки — сериализуем.
@@ -18,18 +16,19 @@ permissions:
 
 jobs:
   sync:
+    if: ${{ vars.ANILIST_API_USE_APPROVED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           # Каталог нужен только чтобы в логе было покрытие по нашим тайтлам;
           # глубина 1 — не тянем историю с 28 МБ titles.json.
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 24
 
       - name: sync airing window
         env:

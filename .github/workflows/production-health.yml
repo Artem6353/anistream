@@ -1,18 +1,6 @@
 name: Production health probe
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/production-health.yml'
-      - 'app/api/health/route.ts'
-      - 'lib/config/providers.config.ts'
-      - 'lib/providers/registry-meta.ts'
-      - 'lib/providers/cache-kv.ts'
-  schedule:
-    # Каждые 2 часа вместо 6: на тонком serverless-инстансе холодный старт занимает
-    # 5–17 с (замер 2026-11-17), и редкие прогоны почти всегда попадают в холодный путь.
-    - cron: '0 */2 * * *'
   workflow_dispatch: {}
 
 permissions:
