@@ -32,7 +32,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Verify staging discovery Data API (read-only)
+      - name: Verify staging discovery RPC preflight (read-only)
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
           SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
