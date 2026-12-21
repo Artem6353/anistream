@@ -11,37 +11,45 @@ import { providerLabel } from '../bridge';
  */
 export async function resolveKodik(ctx: ProviderContext): Promise<ResolveOutcome> {
   const cfg = getProvidersConfig();
+  const errors: string[] = [];
 
-  /* 1) локальный bridge — проверенная схема */
-  let bridgeError: string | undefined;
   if (cfg.bridges.kodik.url) {
-    const res = await bridgeResolve(
+    const result = await bridgeResolve(
       { baseUrl: cfg.bridges.kodik.url, baseUrls: cfg.bridges.kodik.urls, timeoutMs: cfg.bridges.kodik.timeoutMs },
       'kodik',
       ctx,
     );
-    if (res.sources.length) return { sources: res.sources };
-    bridgeError = res.error;
-
-    /* Если bridge ответил корректно, но не нашёл материал, не запускаем дорогой
-       второй поиск на каждом запросе. Прямой API оставляем для проблем транспорта
-       и авторизации bridge, когда bridge не смог выполнить поиск. */
-    const bridgeUnavailable = Boolean(bridgeError && (
-      /health-gate|timeout|unreachable|network|fetch failed|ECONN|ETIMEDOUT|bad gateway|unauthori[sz]ed|\b401\b|\b403\b|\b5\d\d\b/i.test(bridgeError)
-    ));
-    if (!bridgeUnavailable) {
-      return { sources: [], error: bridgeError ?? 'Kodik: источники не найдены' };
-    }
+    if (result.sources.length) return { sources: result.sources };
+    if (result.error) errors.push(result.error);
   }
 
-  /* 2) bridge выключен/недоступен: пробуем прямой Kodik API. */
-  const { resolveKodikDirect } = await import('../kodik-direct');
-  const direct = await resolveKodikDirect(ctx);
-  if (direct.sources.length) return direct;
+  /* AnimeParsers / AnimegoParser.get_voices() exposes provider-specific Kodik embeds.
+     This path does not require the separate Kodik API token. */
+  if (cfg.bridges.multiplayer?.url) {
+    const result = await bridgeResolve(
+      { baseUrl: cfg.bridges.multiplayer.url, baseUrls: cfg.bridges.multiplayer.urls, timeoutMs: cfg.bridges.multiplayer.timeoutMs },
+      'kodik',
+      ctx,
+    );
+    if (result.sources.length) return { sources: result.sources };
+    if (result.error) errors.push(result.error);
+  }
 
-  const errors = [bridgeError, direct.error].filter(Boolean);
-  return { sources: [], error: errors.length ? errors.join('; ') : 'Kodik: источники не найдены' };
+  /* Direct Kodik API is only a final fallback when a token was explicitly configured. */
+  if (cfg.kodik.enabled && cfg.kodik.token) {
+    const { resolveKodikDirect } = await import('../kodik-direct');
+    const direct = await resolveKodikDirect(ctx);
+    if (direct.sources.length) return direct;
+    if (direct.error) errors.push(direct.error);
+  }
+
+  return {
+    sources: [],
+    error: errors.length ? errors.join('; ') : 'Kodik: источники не найдены',
+  };
 }
+
+
 
 /** Превращает прямой резолв kodikwrapper в EpisodeSource (озвучка + файлы/embed). */
 export function directToSource(opts: {

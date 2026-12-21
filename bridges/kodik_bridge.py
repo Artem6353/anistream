@@ -35,7 +35,8 @@ PORT = int(os.environ.get("KODIK_BRIDGE_PORT", "8765"))
 # ОБЯЗАТЕЛЬНО задавайте BRIDGE_TOKEN — проверка ниже.
 HOST = os.environ.get("BRIDGE_HOST", "127.0.0.1")
 BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN") or None
-API = os.environ.get("KODIK_API_BASE_URL", "https://kodik-api.com")
+# An unset or blank optional GitHub secret must not erase the working default.
+API = os.environ.get("KODIK_API_BASE_URL", "").strip().rstrip("/") or "https://kodik-api.com"
 TOKEN_OVERRIDE = os.environ.get("KODIK_TOKEN") or None
 
 _kodik = None  # {parser, token, error}

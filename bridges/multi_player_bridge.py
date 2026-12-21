@@ -158,8 +158,19 @@ def _load_animego_unlocked():
     if not mod or not hasattr(mod, "AnimegoParser"):
         _animego = {"parser": None, "error": "parser_animego не загрузился (нужен Python 3.11+ и anime-parsers-ru)"}
         return _animego
+    mirror = os.environ.get("ANIMEGO_MIRROR", "").strip()
+    if mirror:
+        mirror = re.sub(r"^https?://", "", mirror, flags=re.IGNORECASE).rstrip("/")
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", mirror):
+            _animego = {
+                "parser": None,
+                "error": "ANIMEGO_MIRROR must be a hostname without scheme, path, or query",
+            }
+            return _animego
+
+    parser_options = {"mirror": mirror} if mirror else {}
     try:
-        _animego = {"parser": mod.AnimegoParser(), "error": None}
+        _animego = {"parser": mod.AnimegoParser(**parser_options), "error": None}
     except Exception as e:  # noqa: BLE001
         _animego = {"parser": None, "error": f"AnimegoParser: {e}"}
     return _animego
@@ -186,6 +197,14 @@ def _normalize_title(value):
     return "".join(char for char in text if char.isalnum())
 
 
+def _safe_exception(exc):
+    """Bound and redact upstream exception text before returning it to the app."""
+    value = f"{type(exc).__name__}: {exc}"
+    value = re.sub(r"(?i)([?&](?:token|key|apikey|access_token|secret)=)[^&\s]+", r"\1[redacted]", value)
+    value = re.sub(r"(?i)(Bearer\s+)[^\s]+", r"\1[redacted]", value)
+    return value[:220]
+
+
 def _candidate_year(candidate):
     for name in ("year", "year_release", "aired_year", "release_year"):
         value = candidate.get(name)
@@ -205,18 +224,24 @@ def _find_animego_id(parser, context):
         ) if value
     }
     if not targets:
-        return None
+        return None, "AnimeGO: title context is empty"
 
     slug = str(context.get("slug") or "")
     year = context.get("year")
     cache_key = f"animego-id:{slug}:{year}:{'|'.join(sorted(targets))}"
+    def unpack(result):
+        rows = result.get("sources") or []
+        anime_id = str(rows[0].get("id")) if rows and rows[0].get("id") else None
+        return (anime_id, None) if anime_id else (None, result.get("error") or "AnimeGO: exact title not found")
+
     hit = _cached(cache_key)
     if hit is not None:
-        rows = hit.get("sources") or []
-        return str(rows[0].get("id")) if rows and rows[0].get("id") else None
+        return unpack(hit)
 
     def lookup():
         matches = {}
+        query_errors = []
+        completed_queries = 0
         queries = list(dict.fromkeys(
             value for value in (context.get("originalTitle"), context.get("title"))
             if isinstance(value, str) and value.strip()
@@ -224,7 +249,9 @@ def _find_animego_id(parser, context):
         for query in queries:
             try:
                 results = parser.search(query) or []
-            except Exception:
+                completed_queries += 1
+            except Exception as exc:
+                query_errors.append(_safe_exception(exc))
                 continue
             for candidate in results:
                 if not isinstance(candidate, dict):
@@ -244,7 +271,16 @@ def _find_animego_id(parser, context):
                 }
 
         if not matches:
-            return {"sources": [], "error": "AnimeGO: exact title not found"}
+            if query_errors:
+                details = "; ".join(query_errors[:2])
+                return {
+                    "sources": [],
+                    "error": (
+                        "AnimeGO search incomplete/unavailable "
+                        f"({completed_queries}/{len(queries)} title queries completed): {details}"
+                    ),
+                }
+            return {"sources": [], "error": "AnimeGO: exact title not found (safe skip)"}
 
         try:
             target_year = int(year) if year else None
@@ -272,8 +308,7 @@ def _find_animego_id(parser, context):
         return {"sources": [{"id": only["id"]}]}
 
     result = _single_flight(cache_key, lookup)
-    rows = result.get("sources") or []
-    return str(rows[0].get("id")) if rows and rows[0].get("id") else None
+    return unpack(result)
 
 
 def _get_episode_voices(parser, anime_id, episode):
@@ -281,20 +316,20 @@ def _get_episode_voices(parser, anime_id, episode):
     cache_key = f"animego-voices:{anime_id}:{episode}"
     hit = _cached(cache_key)
     if hit is not None:
-        return hit.get("sources") or []
+        return hit.get("sources") or [], hit.get("error")
 
     def lookup():
         try:
             raw = parser.get_voices(str(anime_id), int(episode)) or {}
         except Exception as exc:
-            return {"sources": [], "error": f"AnimeGO voices: {exc}"}
+            return {"sources": [], "error": f"AnimeGO voices upstream error: {_safe_exception(exc)}"}
         if isinstance(raw, dict):
             raw = raw.get("voices") or []
         voices = [voice for voice in raw if isinstance(voice, dict)] if isinstance(raw, list) else []
         return {"sources": voices, "error": None if voices else "AnimeGO: no voices for episode"}
 
     result = _single_flight(cache_key, lookup)
-    return result.get("sources") or []
+    return result.get("sources") or [], result.get("error")
 
 
 def _voice_provider(voice, embed):
@@ -334,15 +369,16 @@ def _resolve_live(provider, context, episode):
 
     # Важно: shikimoriId и AnimeGO ID — разные пространства идентификаторов.
     # Сначала находим точное совпадение тайтла и используем его собственный AnimeGO ID.
-    anime_id = _find_animego_id(parser, context)
+    anime_id, lookup_error = _find_animego_id(parser, context)
     if not anime_id:
-        return {"error": "AnimeGO: exact title match not found (safe skip)"}
+        return {"error": lookup_error or "AnimeGO: exact title not found (safe skip)"}
 
-    voices = _get_episode_voices(parser, anime_id, episode)
+    voices, voices_error = _get_episode_voices(parser, anime_id, episode)
     if not voices:
-        return {"error": f"{provider}: голоса/источники для серии {episode} не найдены"}
+        return {"error": voices_error or f"{provider}: голоса/источники для серии {episode} не найдены"}
 
     sources = []
+    stream_errors = []
     for key, voice in enumerate(voices):
         embed = _norm_embed(voice.get("embed") or voice.get("embedUrl") or voice.get("url"))
 
@@ -356,7 +392,8 @@ def _resolve_live(provider, context, episode):
                 elif provider == "aniboom" and voice.get("translation_id"):
                     stream = parser.aniboom_get_stream_for_voice(str(voice["translation_id"]), episode, anime_id)
                     embed = _norm_embed((stream or {}).get("stream") or (stream or {}).get("url"))
-            except Exception:
+            except Exception as exc:
+                stream_errors.append(_safe_exception(exc))
                 embed = None
 
         if not embed or _voice_provider(voice, embed) != provider:
@@ -372,6 +409,9 @@ def _resolve_live(provider, context, episode):
             }
         )
     if not sources:
+        if stream_errors:
+            details = "; ".join(stream_errors[:2])
+            return {"error": f"{provider}: AnimeGO stream upstream error: {details}"}
         return {"error": f"{provider}: голоса/источники для серии {episode} не найдены"}
     return {"sources": sources}
 

@@ -8,11 +8,12 @@ permissions:
 
 jobs:
   push:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.PUSH_DELIVERY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with: { node-version: 24 }
       - run: npm ci --omit=dev || npm i web-push --no-save
       - run: node scripts/send-push.mjs
         env:

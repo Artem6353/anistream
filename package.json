@@ -43,7 +43,8 @@
     "validate:catalog": "node scripts/validate-catalog.mjs",
     "audit:episodes:db": "node scripts/audit-episode-coverage.mjs --source=db --summary .cache/episode-coverage-summary.txt",
     "check:db-size": "node scripts/check-db-size.mjs",
-    "qa:e2e": "node scripts/qa-e2e.mjs"
+    "qa:e2e": "node scripts/qa-e2e.mjs",
+    "discovery:radar": "node scripts/discovery/radar.mjs"
   },
   "dependencies": {
     "@sentry/browser": "^11.0.0",

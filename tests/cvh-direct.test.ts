@@ -121,6 +121,12 @@ describe('CVH title identity guard', () => {
     expect(cvhTitleMatches('Магическая битва', ['Магическая битва', 'Jujutsu Kaisen'])).toBe(true);
   });
 
+  it('ignores a trailing catalogue year while keeping the full-title guard exact', () => {
+    expect(cvhTitleMatches('Ван-Пис', ['Ван-Пис (1999)', 'ONE PIECE'])).toBe(true);
+    expect(cvhTitleMatches('Naruto', ['Naruto Season 1'])).toBe(true);
+    expect(cvhTitleMatches('Naruto', ['Naruto Shippuden (2007)'])).toBe(false);
+  });
+
   it('rejects a CVH media ID that points to a different anime', () => {
     expect(cvhTitleMatches('Смертельный парад', ['Тетрадь смерти', 'Death Note', 'death-note']))
       .toBe(false);
@@ -168,12 +174,13 @@ describe('CVH discovery without the AnimeGO bridge', () => {
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
     try {
-      const sources = await discoverCvhSources(ctx);
-      expect(sources).toHaveLength(2);
-      expect(sources[0].providerId).toBe('cvh');
-      expect(sources[0].embedUrl).toContain('/cdn-iframe/77777/');
-      expect(sources[0].episodesCount).toBe(2);
-      expect(sources.every((source) => source.kind === 'embed' && !source.guessed)).toBe(true);
+      const result = await discoverCvhSources(ctx);
+      expect(result.error).toBeUndefined();
+      expect(result.sources).toHaveLength(2);
+      expect(result.sources[0].providerId).toBe('cvh');
+      expect(result.sources[0].embedUrl).toContain('/cdn-iframe/77777/');
+      expect(result.sources[0].episodesCount).toBe(2);
+      expect(result.sources.every((source) => source.kind === 'embed' && !source.guessed)).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -186,7 +193,9 @@ describe('CVH discovery without the AnimeGO bridge', () => {
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
     try {
-      await expect(discoverCvhSources({ ...ctx, shikimoriId: 77778 })).resolves.toEqual([]);
+      const result = await discoverCvhSources({ ...ctx, shikimoriId: 77778 });
+      expect(result.sources).toEqual([]);
+      expect(result.error).toContain('CVH direct exact title mismatch (safe skip; provider title: "Смертельный парад")');
     } finally {
       vi.unstubAllGlobals();
     }
