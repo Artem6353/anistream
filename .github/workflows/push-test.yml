@@ -6,7 +6,6 @@ permissions:
 
 jobs:
   push:
-    if: ${{ vars.PUSH_DELIVERY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1

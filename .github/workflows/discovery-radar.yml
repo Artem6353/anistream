@@ -1,8 +1,7 @@
 name: AniNova Discovery Radar
 
 on:
-  schedule:
-    - cron: "10 */6 * * *"
+  # Автоматический cron отключён до успешного preflight (PGRST106); включать только после PASS.
   workflow_dispatch:
     inputs:
       limit:

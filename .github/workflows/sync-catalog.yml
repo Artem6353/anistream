@@ -1,5 +1,7 @@
 name: Sync catalog (auto-add new anime)
 on:
+  schedule:
+    - cron: "0 */6 * * *"   # каждые 6 часов (ТЗ 3.4): базовые проходы (популярные/онгоинги/анонсы), без deep
   workflow_dispatch:        # ручной запуск: разовое глубокое расширение каталога (+350–400 тайтлов)
     inputs:
       deep:
@@ -21,7 +23,7 @@ permissions:
   pull-requests: write
 jobs:
   sync:
-    if: ${{ vars.ANILIST_API_USE_APPROVED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.ANILIST_API_USE_APPROVED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1

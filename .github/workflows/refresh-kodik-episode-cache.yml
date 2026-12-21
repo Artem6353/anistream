@@ -2,6 +2,10 @@ name: Refresh Kodik episode cache
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/refresh-kodik-episode-cache.yml'
 permissions:
   contents: read
 
@@ -11,7 +15,7 @@ concurrency:
 
 jobs:
   refresh:
-    if: ${{ github.event_name == 'workflow_dispatch' && vars.KODIK_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.KODIK_AUTOMATION_ENABLED == 'true' }}
     name: Refresh exact Kodik episode links and report coverage
     runs-on: ubuntu-latest
     timeout-minutes: 90

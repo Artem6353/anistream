@@ -25,6 +25,9 @@ name: Hydrate missing episodes (scheduled)
 #   • расписание: `gh run list --workflow=hydrate.yml --limit 5` (или вкладка Actions).
 
 on:
+  schedule:
+    # UTC. 00:00, 06:00, 12:00, 18:00 UTC = 03:00, 09:00, 15:00, 21:00 по Москве.
+    - cron: '0 */6 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -85,7 +88,7 @@ env:
 
 jobs:
   hydrate:
-    if: ${{ vars.LEGACY_HYDRATE_ENABLED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.LEGACY_HYDRATE_ENABLED == 'true' }}
     name: hydrate
     runs-on: ubuntu-latest
     # С мягким лимитом hydrate (90 мин) job успевает сохранить state и отчёт,

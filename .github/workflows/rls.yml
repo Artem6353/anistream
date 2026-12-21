@@ -8,6 +8,8 @@ name: RLS contracts
 #    превалидирован в песочнице автора); после — снять флаг и сделать гейтом.
 on:
   workflow_dispatch: {}
+  schedule:
+    - cron: '0 4 * * 1' # понедельник 04:00 UTC
 
 permissions:
   contents: read

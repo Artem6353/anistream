@@ -4,6 +4,8 @@ name: Sync airing schedule (AniList → Supabase)
 # Vercel. Причина: AniList даёт 90 запросов/мин по IP, а IP у Vercel общие —
 # /schedule стабильно ловил 429 и показывал демо-неделю.
 on:
+  schedule:
+    - cron: "*/30 * * * *" # каждые 30 минут: окно −2…+8 дней
   workflow_dispatch: # ручной прогон после деплоя/миграции
 
 # Два параллельных прогона писали бы одни и те же строки — сериализуем.
@@ -16,7 +18,7 @@ permissions:
 
 jobs:
   sync:
-    if: ${{ vars.ANILIST_API_USE_APPROVED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.ANILIST_API_USE_APPROVED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

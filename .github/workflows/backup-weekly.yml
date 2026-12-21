@@ -5,6 +5,7 @@ name: Backup catalog (weekly)
 # Теперь: снапшот копируется в $RUNNER_TEMP до orphan-checkout, ошибки фатальны,
 # добавлена проверка непустоты бэкапа.
 on:
+  schedule: [{ cron: '0 3 * * 0' }]
   workflow_dispatch: {}
 permissions:
   contents: write

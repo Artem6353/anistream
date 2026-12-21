@@ -7,6 +7,9 @@ name: Sync episodes (номера, даты, названия → Supabase)
 # GitHub может задержать cron на часы; запуск 03:40 в 07:10 всё равно остаётся full.
 # Чекпоинт версии 2 привязан к mode + логическому циклу (последний слот cron).
 on:
+  schedule:
+    - cron: "15 */6 * * *" # онгоинги каждые 6 часов
+    - cron: "40 3 * * *" # полный проход раз в сутки (resumable по чекпоинту)
   workflow_dispatch:
     inputs:
       mode:
@@ -32,7 +35,7 @@ permissions:
 
 jobs:
   sync:
-    if: ${{ vars.ANILIST_API_USE_APPROVED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.ANILIST_API_USE_APPROVED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:

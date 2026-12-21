@@ -9,6 +9,9 @@ name: Episode coverage report (weekly, from Supabase)
 # без захода в Actions.
 
 on:
+  schedule:
+    # Понедельник 06:00 UTC = 09:00 МСК: отчёт к началу недели.
+    - cron: '0 6 * * 1'
   workflow_dispatch:
     inputs:
       include_upcoming:

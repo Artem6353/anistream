@@ -7,6 +7,12 @@ name: Sync video sources (Kodik → Supabase)
 # Режим определяется по github.event.schedule; задержка cron не превращает
 # weekly bulk в title-проход (и наоборот).
 on:
+  schedule:
+    # Онгоинги — каждые 6 часов. TTL чекпоинта (SYNC_TITLE_TTL_MINUTES) заставляет
+    # перепроверять те же тайтлы после выхода новой серии, а не навсегда их пропускать.
+    - cron: "35 */6 * * *"
+    # Остальной каталог — раз в неделю bulk-проходом по /list (дешевле, чем 8000 /search).
+    - cron: "30 2 * * 0"
   workflow_dispatch:
     inputs:
       mode:
@@ -36,7 +42,7 @@ permissions:
 
 jobs:
   sync:
-    if: ${{ vars.KODIK_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.KODIK_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:

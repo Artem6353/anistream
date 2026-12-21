@@ -20,6 +20,9 @@ on:
         description: 'Домен для проверки (пусто = vars.PRODUCTION_URL или прод Vercel)'
         type: string
         default: ''
+  schedule:
+    # Понедельник 07:00 UTC — после недельной гидрации и перед отчётом по покрытию.
+    - cron: '0 7 * * 1'
 
 concurrency:
   group: aninova-qa-e2e

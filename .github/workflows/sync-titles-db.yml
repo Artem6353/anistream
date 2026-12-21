@@ -16,6 +16,9 @@ on:
         description: 'Ограничить число тайтлов (0 = весь каталог)'
         type: string
         default: '0'
+  schedule:
+    # Воскресенье 04:40 UTC — после ночных синков, до недельных отчётов.
+    - cron: '40 4 * * 0'
 concurrency:
   group: aninova-titles-db
   cancel-in-progress: false
@@ -25,7 +28,7 @@ permissions:
 
 jobs:
   import:
-    if: ${{ vars.PUBLIC_CATALOG_SYNC_ENABLED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.PUBLIC_CATALOG_SYNC_ENABLED == 'true' }}
     name: import-titles
     runs-on: ubuntu-latest
     timeout-minutes: 30
