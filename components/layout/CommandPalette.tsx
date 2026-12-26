@@ -41,12 +41,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     return () => clearTimeout(t);
   }, [open]);
 
-  const [remoteState, setRemoteState] = useState<{ key: string; items: Item[] } | null>(null);
+  const [remoteState, setRemoteState] = useState<{ key: string; items: Item[]; error?: boolean } | null>(null);
   useEffect(() => {
     if (!debounced) return;
     let cancelled = false;
     fetch(`/api/search?q=${encodeURIComponent(debounced)}&limit=7`)
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((j) => {
         if (cancelled) return;
         setRemoteState({
@@ -62,7 +65,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           })),
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        /* P2, GB-11: раньше ошибка глушилась и палитра писала «Ничего не нашлось».
+           Теперь состояние ошибки выводится отдельно — сеть/500 не маскируются под пустоту. */
+        if (!cancelled) setRemoteState({ key: debounced, items: [], error: true });
+      });
     return () => {
       cancelled = true;
     };
@@ -70,6 +77,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   /* Результаты — только для ТЕКУЩего запроса: старые не мигают, sync-setState не нужен.
      useMemo — стабильная ссылка для deps списка items. */
   const remote = useMemo<Item[]>(() => (remoteState?.key === debounced ? remoteState.items : []), [remoteState, debounced]);
+  const remoteLoading = Boolean(debounced) && remoteState?.key !== debounced;
+  const remoteError = remoteState?.key === debounced && Boolean(remoteState.error);
+  const listId = 'palette-listbox';
 
   const items = useMemo<Item[]>(() => {
     const actions = debounced ? ACTIONS.filter((a) => a.label.toLowerCase().includes(debounced.toLowerCase())) : ACTIONS.slice(0, 3);
@@ -79,6 +89,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   /* Аудит 30.09: вместо эффекта-сброса — кламп при рендере (список сузился —
      курсор автоматически в пределах; при новом открытии компонент перемонтируется). */
   const cursorIdx = items.length ? Math.min(cursor, items.length - 1) : 0;
+  const activeId = items[cursorIdx] ? `palette-opt-${cursorIdx}` : undefined;
 
   if (!open) return null;
 
@@ -106,6 +117,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             onChange={(e) => setQ(e.target.value)}
             placeholder="Тайтл, жанр или действие…"
             aria-label="Поисковый запрос"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={activeId}
+            autoComplete="off"
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
@@ -120,16 +137,21 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           />
           <kbd className="palette__esc">Esc</kbd>
         </div>
-        <div className="palette__list" role="listbox">
+        <div className="palette__list" role="listbox" id={listId} aria-label="Результаты поиска">
           {items.length === 0 ? (
-            <p className="palette__empty">
+            <p className="palette__empty" role={remoteError ? 'alert' : undefined}>
               <IconSparkles size={16} />
-              Ничего не нашлось. Попробуйте «Фрирен» или «экшен».
+              {remoteLoading
+                ? 'Ищем…'
+                : remoteError
+                  ? 'Не удалось выполнить поиск. Проверьте соединение и попробуйте ещё раз.'
+                  : 'Ничего не нашлось. Попробуйте «Фрирен» или «экшен».'}
             </p>
           ) : (
             items.map((item, i) => (
               <button
                 key={item.id}
+                id={`palette-opt-${i}`}
                 role="option"
                 aria-selected={i === cursorIdx}
                 className={`palette__item ${i === cursorIdx ? 'is-active' : ''}`}

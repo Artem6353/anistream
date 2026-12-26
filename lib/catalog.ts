@@ -1,8 +1,7 @@
 import type { CardTitle, CatalogQuery, CatalogResult, Title } from './types';
 import { promises as fsp, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { genreLabel, LENGTH_BUCKETS } from './labels';
-import { episodeCount } from './episodes';
+import { rankTitles, searchCatalog, type SearchQuery, type SearchResult } from './search';
 
 /**
  * Каталог читается из файла на рантайме (сервер-only): JSON на 5000+ тайтлов
@@ -409,58 +408,39 @@ export function sortTitles(items: Title[], sort: CatalogQuery['sort'] = 'pop'): 
   }
 }
 
+/**
+ * Поиск по каталогу (P2, GB-02): ранжирование, алиасы, опечатки, транслитерация,
+ * AND-семантика по терминам — см. lib/search.ts. Сигнатура сохранена для
+ * существующих вызовов (sitemap, каталог, командная палитра).
+ */
 export function searchTitles(q: string, limit = 24): Title[] {
-  const query = q.trim().toLowerCase();
-  if (!query) return [];
-  const terms = query.split(/\s+/);
-  const scored: { t: Title; s: number }[] = [];
-  for (const t of loadTitles()) {
-    const ru = t.ru.toLowerCase();
-    const shikiRu = (t.shikimori?.ru ?? '').toLowerCase();
-    const rom = t.romaji.toLowerCase();
-    const en = (t.en ?? '').toLowerCase();
-    const genres = t.genres.map((g) => genreLabel(g).toLowerCase()).join(' ');
-    let s = 0;
-    for (const term of terms) {
-      if (ru.startsWith(term)) s += 6;
-      else if (ru.includes(term)) s += 4;
-      if (shikiRu && shikiRu.includes(term)) s += 4;
-      if (rom.startsWith(term)) s += 5;
-      else if (rom.includes(term)) s += 3;
-      if (en.includes(term)) s += 2;
-      if (genres.includes(term)) s += 1;
-      if (String(t.year) === term) s += 2;
-    }
-    if (s > 0) scored.push({ t, s: s + Math.log10(t.favourites + 1) });
-  }
-  return scored
-    .sort((a, b) => b.s - a.s)
-    .slice(0, limit)
-    .map((x) => x.t);
+  return rankTitles(loadTitles(), q, limit);
+}
+
+/** Поиск v2 с фильтрами/сортировкой/пагинацией по текущему каталогу. */
+export function searchCatalogQuery(query: SearchQuery): SearchResult {
+  return searchCatalog(loadTitles(), query, PER_PAGE);
 }
 
 export function filterCatalog(query: CatalogQuery): CatalogResult {
-  let items = loadTitles();
-  if (query.q) items = searchTitles(query.q, 500);
-  if (query.genres?.length) items = items.filter((t) => query.genres!.every((g) => t.genres.includes(g)));
-  if (query.type) items = items.filter((t) => t.type === query.type);
-  if (query.status) items = items.filter((t) => t.status === query.status);
-  if (query.year) items = items.filter((t) => String(t.year) === query.year);
-  if (query.yearFrom) items = items.filter((t) => t.year >= Number(query.yearFrom));
-  if (query.yearTo) items = items.filter((t) => t.year <= Number(query.yearTo));
-  if (query.length) {
-    const bucket = LENGTH_BUCKETS[query.length];
-    /* ТЗ 1.2: bucket.test(null) приводил число к 0 и молча относил анонсы к «коротким». */
-    if (bucket) items = items.filter((t) => episodeCount(t) !== null && bucket.test(episodeCount(t) as number));
-  }
-  items = sortTitles(items, query.sort);
-  const total = items.length;
-  const pages = Math.max(1, Math.ceil(total / PER_PAGE));
-  /* Аудит 30.09 (P2-17): ?page=abc → Number()=NaN → slice(NaN,NaN)=[] — пустая
-     выдача вместо первой страницы. Санитизируем до клампа. */
-  const rawPage = query.page ?? 1;
-  const page = Number.isFinite(rawPage) ? Math.min(Math.max(1, Math.trunc(rawPage)), pages) : 1;
-  return { items: items.slice((page - 1) * PER_PAGE, page * PER_PAGE), total, page, pages };
+  /* Раньше при q выборка сначала резалась до 500 (searchTitles(q, 500)) и только
+     потом применялись жанры/типы — на больших выборках комбинация «поиск+фильтр»
+     недосчитывала. Теперь фильтры применяются ко ВСЕМ результатам поиска. */
+  const res = searchCatalogQuery({
+    q: query.q,
+    genres: query.genres,
+    type: query.type || undefined,
+    status: query.status || undefined,
+    year: query.year,
+    yearFrom: query.yearFrom,
+    yearTo: query.yearTo,
+    length: query.length || undefined,
+    sort: query.sort,
+    page: query.page,
+    perPage: PER_PAGE,
+  });
+  /* sortTitles остаётся экспортом для titlesByGenre и внешних вызовов. */
+  return { items: res.items, total: res.total, page: res.page, pages: res.pages };
 }
 
 export function topTitles(limit = 250): Title[] {
