@@ -10,6 +10,7 @@ import { trackEvent } from '@/lib/achievements';
 import { formatTime } from '@/lib/format';
 import { availabilityHint } from '@/lib/source-hints';
 import { nextPlayableSource, nextVoiceSource } from '@/lib/player-source-fallback';
+import { canRestorePosition, capturePlaybackPosition, EMBED_LOAD_TIMEOUT_MS } from '@/lib/player-shell';
 import { Switch } from '@/components/ui/Switch';
 import { ReportForm } from './ReportForm';
 import { SourcesPanel, type SourceGroup } from './SourcesPanel';
@@ -84,6 +85,9 @@ export function PlayerShell({
   const epBarRef = useRef<HTMLDivElement>(null);
 
   const [data, setData] = useState<DataState>({ status: 'loading' });
+  /* P3, GB-07: номер повтора загрузки источников — меняется кнопкой «Повторить» на
+     экране ошибки и перезапускает эффект загрузки (сам эффект остаётся идемпотентным). */
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sideTab, setSideTab] = useState<'episodes' | 'sources'>('sources');
   const [quality, setQuality] = useState('');
@@ -147,6 +151,11 @@ export function PlayerShell({
   const isEmbed = selected?.kind === 'embed';
   const files = selected?.files ?? EMPTY_FILES;
   const file = useMemo(() => files.find((f) => f.quality === quality) ?? files[0], [files, quality]);
+  /* P3, GB-07: ключ текущего embed и признак, что его iframe уже загрузился.
+     Нужны watchdog-таймеру: cross-origin iframe не отдаёт ошибки содержимого,
+     поэтому зависшую загрузку ловим по отсутствию onLoad за EMBED_LOAD_TIMEOUT_MS. */
+  const embedKey = isEmbed && selected?.embedUrl ? `${dataKey}:${selected.id}` : null;
+  const embedLoadedRef = useRef<string | null>(null);
   /* ТЗ 1.2: автопереход — по числу ВЫШЕДШИХ серий, а не по заглушке в `episodes`.
      Значение приходит с сервера (БД-осведомлённое), см. props выше. */
   const nextEpisode = episode < totalEpisodes ? episode + 1 : null;
@@ -232,14 +241,21 @@ export function PlayerShell({
       providerController.abort();
       availabilityController.abort();
     };
-  }, [episode, title.slug, dataKey]);
+  }, [episode, title.slug, dataKey, reloadNonce]);
+
+  /* P3, GB-07: повторная загрузка списка источников после ошибки сети/API. */
+  const retrySources = useCallback(() => {
+    setPlaybackFailure(null);
+    setData({ status: 'loading' });
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   const keepTime = useRef(0);
   const switchingSrc = useRef(false);
   const failedSourcesRef = useRef<{ key: string; ids: Set<string> }>({ key: '', ids: new Set() });
   const chooseSource = (id: string) => {
     trackEvent('voice');
-    keepTime.current = videoRef.current?.currentTime ?? 0;
+    keepTime.current = capturePlaybackPosition(videoRef.current);
     switchingSrc.current = true; // на loadedmetadata не показывать баннер — позицию вернёт restore
     setSelectedId(id);
     setPlaybackFailure(null);
@@ -247,6 +263,19 @@ export function PlayerShell({
     try {
       localStorage.setItem(`anistream:lastsrc:${title.slug}`, id);
     } catch {}
+  };
+
+  /* P3, GB-06: переключение качества — это смена file-URL, а не новой серии.
+     Запоминаем позицию и помечаем switchingSrc, как в chooseSource/failPlayback:
+     иначе эффект видео перезапускал ролик с 00:00 и показывал баннер «Продолжить».
+     Клик по уже активному качеству ничего не перезагружает. */
+  const activeQuality = quality || files[0]?.quality || '';
+  const chooseQuality = (nextQuality: string) => {
+    if (!nextQuality || nextQuality === activeQuality) return;
+    keepTime.current = capturePlaybackPosition(videoRef.current);
+    switchingSrc.current = true;
+    setPlaybackFailure(null);
+    setQuality(nextQuality);
   };
 
   const failPlayback = useCallback((message: string) => {
@@ -265,7 +294,7 @@ export function PlayerShell({
     });
 
     if (!next) return;
-    keepTime.current = videoRef.current?.currentTime ?? 0;
+    keepTime.current = capturePlaybackPosition(videoRef.current);
     switchingSrc.current = true;
     setSelectedId(next.id);
     setQuality('');
@@ -308,7 +337,7 @@ export function PlayerShell({
       video.src = file.url;
     }
     const restore = () => {
-      if (keepTime.current > 5 && keepTime.current < (video.duration || 0) - 10) video.currentTime = keepTime.current;
+      if (canRestorePosition(keepTime.current, video.duration || 0)) video.currentTime = keepTime.current;
       switchingSrc.current = false;
     };
     video.addEventListener('loadedmetadata', restore, { once: true });
@@ -319,6 +348,19 @@ export function PlayerShell({
       hlsRef.current = null;
     };
   }, [file, isEmbed, failPlayback]);
+
+  /* P3, GB-07: watchdog встроенного плеера. Если iframe не прислал onLoad за
+     EMBED_LOAD_TIMEOUT_MS, считаем источник нерабочим: failPlayback покажет ошибку
+     и автоматически переключит на следующий доступный источник (если он есть). */
+  useEffect(() => {
+    if (!embedKey) return;
+    const token = embedKey;
+    const timer = setTimeout(() => {
+      if (embedLoadedRef.current === token) return;
+      failPlayback('Встроенный плеер не загрузился за 15 секунд.');
+    }, EMBED_LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [embedKey, failPlayback]);
 
   /* Аудит 30.09 (P2-23): таймер скрытия проверяет playing через ref — раньше
      контролы гасли через 3 с и НА ПАУЗЕ (poke не знал состояния). */
@@ -538,10 +580,30 @@ export function PlayerShell({
                 title={`Плеер: ${title.ru}, серия ${episode} (${selected.label})`}
                 allowFullScreen
                 allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-                onLoad={() => setPlaybackFailure(null)}
+                onLoad={() => {
+                  embedLoadedRef.current = embedKey;
+                  setPlaybackFailure(null);
+                }}
+                /* P3, GB-07: React не вешает error-слушатель на iframe (для него регистрируется только load),
+                   поэтому обычный onError на iframe не вызывается. Capture-фаза ловится на document. */
+                onErrorCapture={() => failPlayback('Не удалось загрузить встроенный плеер.')}
               />
               {playbackError ? (
-                <div className="player__status player__status--error" role="alert">{playbackError}</div>
+                <div className="player__status player__status--error" role="alert">
+                  <span>{playbackError}</span>
+                  {nextFallbackSource ? (
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--sm"
+                      onClick={() => failPlayback('Встроенный плеер не работает.')}
+                    >
+                      Попробовать следующий источник
+                    </button>
+                  ) : null}
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={retrySources}>
+                    Обновить источники
+                  </button>
+                </div>
               ) : null}
             </>
           ) : (
@@ -638,7 +700,14 @@ export function PlayerShell({
                 </div>
               ) : null}
               {dataStatus === 'loading' ? <div className="player__status">Собираем источники…</div> : null}
-              {dataStatus === 'error' ? <div className="player__status player__status--error">Источники недоступны: {data.message}</div> : null}
+              {dataStatus === 'error' ? (
+                <div className="player__status player__status--error" role="alert">
+                  <span>Источники недоступны: {data.message}</span>
+                  <button type="button" className="btn btn--primary btn--sm" onClick={retrySources}>
+                    Повторить
+                  </button>
+                </div>
+              ) : null}
               {playbackError ? (
                 <div className="player__status player__status--error" role="alert">
                   <span>{playbackError}</span>
@@ -806,7 +875,7 @@ export function PlayerShell({
                       <p className="player__menu-title">Качество</p>
                       <div className="player__rates">
                         {files.map((f) => (
-                          <button key={f.quality} className={`chip ${(!quality && f === files[0]) || quality === f.quality ? 'is-active' : ''}`} onClick={() => { setPlaybackFailure(null); setQuality(f.quality); }}>
+                          <button key={f.quality} className={`chip ${(!quality && f === files[0]) || quality === f.quality ? 'is-active' : ''}`} onClick={() => chooseQuality(f.quality)}>
                             {f.quality.toLowerCase() === 'auto' ? 'Авто' : `${f.quality}p`}{f.type === 'hls' ? ' · HLS' : ''}
                           </button>
                         ))}
@@ -864,6 +933,15 @@ export function PlayerShell({
           <div className="player__embed-footer">
             <p className="player__embed-hint">Управление внутри плеера провайдера</p>
             <div className="player__embed-actions">
+              {nextFallbackSource ? (
+                <button
+                  type="button"
+                  className="btn btn--outline btn--sm"
+                  onClick={() => failPlayback('Встроенный плеер не работает.')}
+                >
+                  Источник не работает
+                </button>
+              ) : null}
               {nextVoice ? (
                 <button
                   type="button"
