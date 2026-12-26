@@ -26,6 +26,7 @@ const NAV = [
   { href: '/top', key: 'top' },
   { href: '/genres', key: 'genres' },
   { href: '/schedule', key: 'schedule' },
+  { href: '/comics', key: 'comics' },
 ] as const;
 
 export function SiteHeader() {
