@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getTitle } from '@/lib/catalog';
-import { cacheEntriesForSlug, isDirectProviderSource } from '@/lib/providers/cache';
+import { cacheEntriesForSlug } from '@/lib/providers/cache';
 import { releasedCountFor } from '@/lib/episode-data';
 import { titleHasSources } from '@/lib/episode-sources';
+import { computeAvailability } from '@/lib/availability';
 
 /** Доступность серий: cache (прямой ответ провайдера) | synth (шаблон CVH/AniBoom)
  *  | guess (подбор пулом озвучек) | none.
@@ -14,6 +15,10 @@ import { titleHasSources } from '@/lib/episode-sources';
  *   - `demo` больше не выдаётся за источник: нет записи → 'none';
  *   - дополнительно возвращается `verified` — есть ли у тайтла подтверждённый источник
  *     (таблица episode_sources со статусом ok, иначе кэш прямых резолвов).
+ *
+ *  P2, GB-01: сам расчёт вынесен в lib/availability.ts#computeAvailability —
+ *  `synth` только в пределах подтверждённого провайдером диапазона серий,
+ *  `guess` — только первая серия и только без подтверждённого диапазона.
  */
 export async function GET(_request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -21,25 +26,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ slu
   if (!title) return NextResponse.json({ error: 'not found' }, { status: 404 });
   const total = (await releasedCountFor(title)) ?? 0;
   const entries = await cacheEntriesForSlug(slug);
-  const byEp = new Map<number, string[]>();
-  for (const e of entries) {
-    byEp.set(
-      e.episode,
-      e.sources.sources.filter((s) => s.providerId !== 'demo').map((s) => s.providerId),
-    );
-  }
-  const directByEp = new Map<number, boolean>();
-  for (const e of entries) {
-    if (e.sources.sources.some(isDirectProviderSource)) directByEp.set(e.episode, true);
-  }
-  const synthesizable = [...byEp.values()].some((provs) => provs.some((p) => p === 'cvh' || p === 'aniboom'));
-  const episodes: Record<number, 'cache' | 'synth' | 'guess' | 'none'> = {};
-  for (let ep = 1; ep <= total; ep++) {
-    if (directByEp.get(ep)) episodes[ep] = 'cache';
-    else if (synthesizable) episodes[ep] = 'synth';
-    else if (title.shikimori?.id) episodes[ep] = 'guess';
-    else episodes[ep] = 'none';
-  }
+  const episodes = computeAvailability({ total, entries, shikimoriId: title.shikimori?.id ?? null });
   const verified = await titleHasSources(title);
   /* Аудит 01.10, итерация 2: роут читает searchParams → это dynamic-FUNCTION,
      revalidate=600 на таких не работает (зонд: x-vercel-cache MISS на повторах),

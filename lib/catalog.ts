@@ -122,6 +122,13 @@ const DB_PAGE = 1000;
 
 let priming: Promise<number> | null = null;
 
+/* P2, GB-04: какие тайтлы уже получили связи/персонажей из отдельных таблиц
+   title_relations / title_characters (см. ensureTitleExtras ниже). Объявлены до
+   primeCatalogFromDb, т.к. прайм сбрасывает эти наборы при подмене кэша. */
+const relationsLoaded = new Set<number>();
+const charactersLoaded = new Set<number>();
+const extrasInflight = new Map<number, Promise<void>>();
+
 /**
  * Загружает каталог из public.titles в тот же in-memory кэш, что и файл.
  * Вызывается один раз на процесс (instrumentation); повторные вызовы возвращают
@@ -186,12 +193,134 @@ export function primeCatalogFromDb(): Promise<number> {
       RAW_FROM_DB = true;
       slugMapCache = null;
       idMapCache = null;
+      relationsLoaded.clear();
+      charactersLoaded.clear();
+      extrasInflight.clear();
       return out.length;
     } catch {
       return 0;
     }
   })();
   return priming;
+}
+
+/* ------------------- Франшиза и персонажи в DB-режиме (P2, GB-04) -------------------
+   public.titles не хранит relations/characters: импортёр пишет их в отдельные таблицы
+   title_relations и title_characters (scripts/import-titles-to-db.mjs, миграция
+   20261012_titles.sql). Файловый titles.json несёт их прямо в Title, а fromDbRow — нет,
+   поэтому в DB-режиме WatchOrder и блок «Персонажи» на странице тайтла оставались
+   пустыми. Тянуть обе таблицы целиком в прайм нельзя: title_characters — это ~42 тыс.
+   строк (~43 запроса PostgREST по 1000), а бюджет прайма — 8 с на всё. Поэтому связи
+   и персонажи дочитываются лениво под конкретный тайтл (ensureTitleExtras): два
+   маленьких запроса, один раз на тайтл в пределах процесса. Связи соседей по
+   франшизе подгружаются в несколько раундов, чтобы BFS в watchOrder видел всю цепочку. */
+
+type DbRelationRow = { anime_id: number; related_id: number; relation_type: string | null };
+type DbCharacterRow = { name: string | null; image: string | null; role: string | null; position: number | null };
+
+/** Типы связей, по которым строится порядок просмотра (lib/franchise.ts). */
+const ORDER_RELATION_TYPES = new Set(['SEQUEL', 'PREQUEL', 'PARENT', 'SIDE_STORY', 'SPIN_OFF', 'FULL_STORY', 'SUMMARY']);
+const EXTRAS_TIMEOUT_MS = 4000;
+const EXTRAS_MAX_ROUNDS = 4;
+const EXTRAS_MAX_IDS_PER_ROUND = 60;
+
+async function fetchExtrasRows<T>(path: string): Promise<T[] | null> {
+  try {
+    const res = await fetch(`${SUPA_URL}/rest/v1/${path}`, {
+      headers: { apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}` },
+      signal: AbortSignal.timeout(EXTRAS_TIMEOUT_MS),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as unknown;
+    return Array.isArray(rows) ? (rows as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadRelationsFor(ids: number[]): Promise<Map<number, { id: number; type: string }[]> | null> {
+  const rows = await fetchExtrasRows<DbRelationRow>(
+    `title_relations?anime_id=in.(${ids.join(',')})&select=anime_id,related_id,relation_type&limit=2000`,
+  );
+  if (!rows) return null;
+  const map = new Map<number, { id: number; type: string }[]>();
+  for (const r of rows) {
+    const animeId = Number(r.anime_id);
+    const relatedId = Number(r.related_id);
+    const type = typeof r.relation_type === 'string' ? r.relation_type.trim() : '';
+    if (!Number.isFinite(animeId) || !Number.isFinite(relatedId) || !type) continue;
+    const list = map.get(animeId) ?? [];
+    list.push({ id: relatedId, type });
+    map.set(animeId, list);
+  }
+  return map;
+}
+
+/**
+ * Дочитывает связи франшизы и персонажей тайтла из Supabase (только DB-режим).
+ * В файловом режиме — no-op (данные уже в Title). Никогда не бросает: при сбое сети
+ * блоки WatchOrder/«Персонажи» просто не отрисуются, страница работает.
+ */
+export async function ensureTitleExtras(title: Title): Promise<void> {
+  if (catalogSource() !== 'db' || !RAW_FROM_DB || !SUPA_URL || !SUPA_KEY) return;
+  const id = title.anilistId;
+  if (charactersLoaded.has(id) && relationsLoaded.has(id)) return;
+  const running = extrasInflight.get(id);
+  if (running) {
+    await running;
+    return;
+  }
+  const task = (async () => {
+    if (!charactersLoaded.has(id)) {
+      const rows = await fetchExtrasRows<DbCharacterRow>(
+        `title_characters?anime_id=eq.${id}&select=name,image,role,position&order=position.asc&limit=24`,
+      );
+      if (rows) {
+        title.characters = rows
+          .filter((r) => typeof r.name === 'string' && r.name.trim() !== '')
+          .sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0))
+          .slice(0, 12)
+          .map((r) => ({ name: (r.name as string).trim(), img: r.image || null, role: r.role ?? '' }));
+        if (titleById.get(id) && titleById.get(id) !== title) titleById.get(id)!.characters = title.characters;
+        charactersLoaded.add(id);
+      }
+    }
+    /* BFS по связям: watchOrder ходит по relations не только текущего тайтла, но и
+       соседей, поэтому подгружаем связи и у них (пока хватает раундов/лимита). */
+    let frontier = [id];
+    const queued = new Set<number>([id]);
+    for (let round = 0; round < EXTRAS_MAX_ROUNDS && frontier.length; round++) {
+      const todo = frontier.filter((x) => !relationsLoaded.has(x)).slice(0, EXTRAS_MAX_IDS_PER_ROUND);
+      if (!todo.length) break;
+      const map = await loadRelationsFor(todo);
+      if (!map) break; // сбой сети/БД: попробуем при следующем рендере, страницу не роняем
+      const next: number[] = [];
+      for (const tid of todo) {
+        const node = titleById.get(tid) ?? (tid === id ? title : undefined);
+        if (!node) {
+          relationsLoaded.add(tid);
+          continue;
+        }
+        const rels = map.get(tid) ?? [];
+        node.relations = rels;
+        relationsLoaded.add(tid);
+        for (const r of rels) {
+          if (!ORDER_RELATION_TYPES.has(r.type) || queued.has(r.id)) continue;
+          if (!titleById.get(r.id)) continue;
+          queued.add(r.id);
+          if (!relationsLoaded.has(r.id)) next.push(r.id);
+        }
+      }
+      frontier = next;
+    }
+  })();
+  extrasInflight.set(id, task);
+  try {
+    await task;
+  } finally {
+    extrasInflight.delete(id);
+  }
 }
 
 /** Откуда фактически прочитан каталог — для /api/health и smoke. */
