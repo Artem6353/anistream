@@ -37,11 +37,14 @@ jobs:
       - run: npm ci
       - name: Comics public views audit (PGlite, no Supabase)
         run: npm run comics:views:audit
-      - name: Comics public views contracts (PGlite)
+      - name: Comics public views contracts and Stage 3 guards (PGlite)
         run: |
           npx vitest run \
             tests/comics-public-view-invoker.test.ts \
-            tests/comics-public-view-contract.test.ts
+            tests/comics-public-view-contract.test.ts \
+            tests/comics-public-view-migration-guard.test.ts \
+            tests/comics-public-view-definer-guard.test.ts \
+            tests/comics-public-views-definer-filters.test.ts
 
   local-contracts:
     runs-on: ubuntu-latest
