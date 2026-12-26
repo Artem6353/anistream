@@ -6,6 +6,7 @@ import { createContext, useContext, useState, type ReactNode } from 'react';
 const DICT = {
   ru: {
     catalog: 'Каталог',
+    comics: 'Комиксы',
     top: 'ТОП-250',
     genres: 'Жанры',
     schedule: 'Расписание',
@@ -29,6 +30,7 @@ const DICT = {
   },
   en: {
     catalog: 'Catalog',
+    comics: 'Comics',
     top: 'TOP-250',
     genres: 'Genres',
     schedule: 'Schedule',
