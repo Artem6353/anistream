@@ -195,6 +195,16 @@ function resolveBridgeUrls(
   return urls;
 }
 
+/**
+ * Прямой поиск CVH по Shikimori id работает без multiplayer-bridge (P3, GB-09).
+ * Выключается только явным CVH_DIRECT_DISCOVERY=0. Единое правило для резолвера
+ * (lib/providers/registry.ts) и метаданных доступности (lib/providers/registry-meta.ts),
+ * чтобы UI и health не говорили «CVH недоступен», когда резолвер его реально запускает.
+ */
+export function cvhDirectDiscoveryEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return (env.CVH_DIRECT_DISCOVERY ?? '').trim() !== '0';
+}
+
 export function getProvidersConfig(): ProvidersConfig {
   const env = process.env;
   return {

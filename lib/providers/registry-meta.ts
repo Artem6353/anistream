@@ -1,5 +1,5 @@
 import { hashStr } from '../format';
-import { getProvidersConfig } from '@/lib/config/providers.config';
+import { cvhDirectDiscoveryEnabled, getProvidersConfig } from '@/lib/config/providers.config';
 import type { ProviderMeta } from './types';
 
 /** Мета-часть реестра: доступна клиенту и серверу, без тяжёлых импортов. */
@@ -21,7 +21,11 @@ export function providersWithAvailability(): ProviderMeta[] {
         return { ...p, available: cfg.demo.listed };
       case 'kodik':
         return { ...p, available: Boolean(cfg.bridges.kodik.url) || (cfg.kodik.enabled && Boolean(cfg.kodik.token)) };
+      /* P3, GB-09: CVH доступен и без bridge — прямым поиском по Shikimori id
+         (registry.ts#enabledProviderIds), поэтому не показываем его выключенным,
+         когда direct discovery разрешён. AniBoom без bridge не резолвится. */
       case 'cvh':
+        return { ...p, available: Boolean(cfg.bridges.multiplayer.url) || cvhDirectDiscoveryEnabled() };
       case 'aniboom':
         return { ...p, available: Boolean(cfg.bridges.multiplayer.url) };
       default:

@@ -1,5 +1,5 @@
 import type { EpisodeSource, EpisodeSources, ProviderContext, ResolveOutcome } from './types';
-import { getProvidersConfig } from '@/lib/config/providers.config';
+import { cvhDirectDiscoveryEnabled, getProvidersConfig } from '@/lib/config/providers.config';
 import { cacheGet, cacheSet, cacheKey, isDirectProviderSource } from './cache';
 import { providerLabel } from './bridge';
 import { resolveKodik } from './providers/kodik';
@@ -13,6 +13,10 @@ import { metrics, metricLatency, metricErrorBump, sendTgAlert } from '@/lib/metr
 import { promises as fs } from 'node:fs';
 import { log } from '@/lib/logger';
 import { readFileSync, statSync } from 'node:fs';
+/* P3, GB-08: circuit breaker провайдеров (5 временных сбоев подряд → пауза 5 минут).
+   Раньше модуль lib/providers/circuitBreaker.ts существовал, но не был импортирован
+   нигде: падающий провайдер дёргался на каждый запрос. */
+import { isOpen as circuitIsOpen, recordFail as circuitRecordFail, recordOk as circuitRecordOk } from './circuitBreaker';
 
 /** Ручные источники модератора: lib/data/manual-sources.json
     формат: { "<slug>": { "<episode>": [ { label, embedUrl?, files?: [{quality,url,type}], providerId? } ] } }
@@ -94,7 +98,7 @@ function enabledProviderIds(ctx: ProviderContext): string[] {
   if (cfg.bridges.multiplayer.url) ids.push('cvh', 'aniboom');
   /* Без bridge CVH всё равно доступен напрямую по Shikimori id. Иначе на
      Vercel/GitHub (нет 127.0.0.1-моста) новые тайтлы никогда не находились. */
-  else if (ctx.shikimoriId && process.env.CVH_DIRECT_DISCOVERY !== '0' && !ids.includes('cvh')) {
+  else if (ctx.shikimoriId && cvhDirectDiscoveryEnabled() && !ids.includes('cvh')) {
     ids.push('cvh');
   }
   return ids;
@@ -253,7 +257,9 @@ export async function resolveEpisodeSources(
   }
 
   /* 2) Резолверы запускаются одновременно. Наличие Kodik в кэше не отключает CVH/AniBoom. */
-  const enabledIds = enabledProviderIds(ctx);
+  /* Circuit breaker (GB-08): провайдер с открытым контуром не опрашивается, пока идёт
+     остывание. Кэш/БД при этом продолжают работать — ids просто становится меньше. */
+  const enabledIds = enabledProviderIds(ctx).filter((id) => !circuitIsOpen(id));
   const ids = enabledIds.filter((id) => shouldResolveProvider(id, key, base, ctx, forceLive));
 
   if (!ids.length && base) {
@@ -278,10 +284,15 @@ export async function resolveEpisodeSources(
     );
     if (providerSources.length) {
       metrics.liveOk++;
+      circuitRecordOk(id);
       delete checks[id];
       if (!forceLive) providerRetryAfter.delete(providerRetryKey(key, id));
     } else {
       metrics.liveFail++;
+      /* В контур идут только временные сбои (timeout/сеть/5xx): «not found» — это
+         валидный отрицательный ответ живого провайдера, он контур сбрасывает. */
+      if (isTransientProviderError(outcome.error)) circuitRecordFail(id);
+      else circuitRecordOk(id);
       if (outcome.error) errors[id] = outcome.error;
       if (!forceLive) {
         const retryAt = Date.now() + (
