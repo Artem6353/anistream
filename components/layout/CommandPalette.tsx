@@ -22,6 +22,7 @@ const ACTIONS: Item[] = [
   { id: 'a2', label: 'Расписание выхода серий', href: '/schedule', group: 'Действия', hint: 'Неделя эфиров' },
   { id: 'a3', label: 'Мои закладки', href: '/profile/bookmarks', group: 'Действия' },
   { id: 'a4', label: 'История просмотров', href: '/profile/history', group: 'Действия' },
+  { id: 'a5', label: 'Комиксы', href: '/comics', group: 'Действия', hint: 'Манга, манхва, манхуа, вебтуны' },
 ];
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
