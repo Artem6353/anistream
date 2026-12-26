@@ -1,8 +1,11 @@
 /* Ежедневная рассылка пушей о сериях дня (GH Actions cron 18:00 MSK).
-   Env: VAPID_PUBLIC/VAPID_PRIVATE, PUSH_CONTACT, SUPABASE_URL, SUPABASE_SERVICE_KEY */
+   Env: VAPID_PUBLIC/VAPID_PRIVATE, PUSH_CONTACT,
+        NEXT_PUBLIC_SUPABASE_URL (приоритет) или SUPABASE_URL, SUPABASE_SERVICE_KEY */
 import webpush from 'web-push';
 
-const SUPA_URL = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
+/* NEXT_PUBLIC_SUPABASE_URL — актуальный URL проекта; устаревший секрет SUPABASE_URL
+   (401 Invalid API key с 14.12.2026) остаётся только запасным вариантом. */
+const SUPA_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL ?? '').replace(/\/$/, '');
 const SUPA_KEY =
   process.env.SUPABASE_SERVICE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
 
@@ -26,7 +29,14 @@ const subsRes = await fetch(`${SUPA_URL}/rest/v1/push_subs?select=id,endpoint,ke
   headers: { apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}` },
 });
 if (!subsRes.ok) {
-  console.error('Supabase read failed:', subsRes.status, await subsRes.text());
+  /* Хост проекта не секрет (он публичный в NEXT_PUBLIC_SUPABASE_URL) — помогает диагностировать 401. */
+  let host = 'invalid-url';
+  try {
+    host = new URL(SUPA_URL).host;
+  } catch {
+    /* оставляем invalid-url */
+  }
+  console.error(`Supabase read failed (${host}):`, subsRes.status, await subsRes.text());
   process.exit(1);
 }
 const subs = await subsRes.json();
