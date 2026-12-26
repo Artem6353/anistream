@@ -8,6 +8,7 @@ import { PosterRow } from '@/components/anime/PosterRow';
 import { Pagination } from '@/components/anime/Pagination';
 import { SortSelect } from '@/components/anime/SortSelect';
 import { IconGrid, IconList } from '@/components/ui/icons';
+import { catalogChipHref, catalogHref } from '@/lib/catalog-url';
 
 export const revalidate = 1800;
 export const metadata: Metadata = {
@@ -48,50 +49,9 @@ export default async function CatalogPage({ searchParams }: Props) {
   const years = yearsAvailable();
   const genres = genreStats();
 
-  const href = (page: number) => {
-    const p = new URLSearchParams();
-    if (query.q) p.set('q', query.q);
-    query.genres?.forEach((g) => p.append('genre', g));
-    if (query.type) p.set('type', query.type);
-    if (query.status) p.set('status', query.status);
-    if (query.yearFrom) p.set('year_from', query.yearFrom);
-    if (query.yearTo) p.set('year_to', query.yearTo);
-    if (query.length) p.set('length', query.length);
-    if (query.view === 'list') p.set('view', 'list');
-    if (query.sort && query.sort !== 'pop') p.set('sort', query.sort);
-    if (page > 1) p.set('page', String(page));
-    const s = p.toString();
-    return `/catalog${s ? `?${s}` : ''}`;
-  };
-
-  const chipHref = (patch: Record<string, string | null>) => {
-    const p = new URLSearchParams();
-    const merge: Record<string, string | null> = {
-      q: query.q || null,
-      type: query.type || null,
-      status: query.status || null,
-      year_from: query.yearFrom || null,
-      year_to: query.yearTo || null,
-      length: query.length || null,
-      view: query.view === 'list' ? 'list' : null,
-      sort: query.sort !== 'pop' ? query.sort ?? null : null,
-      ...patch,
-    };
-    for (const [k, v] of Object.entries(merge)) if (v) p.set(k, v);
-    for (const g of query.genres ?? []) p.append('genre', g);
-    if (patch.genreAdd) {
-      p.append('genre', patch.genreAdd);
-      p.delete('genreAdd');
-    }
-    if (patch.genreDel) {
-      const all = p.getAll('genre').filter((g) => g !== patch.genreDel);
-      p.delete('genre');
-      all.forEach((g) => p.append('genre', g));
-      p.delete('genreDel');
-    }
-    const s = p.toString();
-    return `/catalog${s ? `?${s}` : ''}`;
-  };
+  /* P2, GB-10: ссылки строят чистые функции lib/catalog-url.ts — они переносят year. */
+  const href = (page: number) => catalogHref(query, page);
+  const chipHref = (patch: Record<string, string | null>) => catalogChipHref(query, patch);
 
   return (
     <div className="container catalog-layout">
@@ -113,6 +73,14 @@ export default async function CatalogPage({ searchParams }: Props) {
             {query.genres?.map((g) => (
               <input key={g} type="hidden" name="genre" value={g} />
             ))}
+            {/* P2, GB-10: новый поиск сохраняет точный год и остальные фильтры выдачи. */}
+            {query.type ? <input type="hidden" name="type" value={query.type} /> : null}
+            {query.status ? <input type="hidden" name="status" value={query.status} /> : null}
+            {query.year ? <input type="hidden" name="year" value={query.year} /> : null}
+            {query.yearFrom ? <input type="hidden" name="year_from" value={query.yearFrom} /> : null}
+            {query.yearTo ? <input type="hidden" name="year_to" value={query.yearTo} /> : null}
+            {query.length ? <input type="hidden" name="length" value={query.length} /> : null}
+            {query.sort && query.sort !== 'pop' ? <input type="hidden" name="sort" value={query.sort} /> : null}
             {query.view === 'list' ? <input type="hidden" name="view" value="list" /> : null}
             <button className="btn btn--primary btn--md" type="submit">
               Найти
@@ -150,6 +118,9 @@ export default async function CatalogPage({ searchParams }: Props) {
       <aside className="catalog-side" aria-label="Фильтры">
         <form method="GET" action="/catalog" className="filters-side">
           {query.view === 'list' ? <input type="hidden" name="view" value="list" /> : null}
+          {/* P2, GB-10 / поиск с фильтрами: форма фильтров не должна терять q и точный год. */}
+          {query.q ? <input type="hidden" name="q" value={query.q} /> : null}
+          {query.year ? <input type="hidden" name="year" value={query.year} /> : null}
           <div className="filters-side__block">
             <span className="field__label">Годы</span>
             <div className="years-row">
@@ -235,13 +206,18 @@ export default async function CatalogPage({ searchParams }: Props) {
           </div>
         </form>
 
-        {query.genres?.length ? (
+        {query.genres?.length || query.year ? (
           <div className="chips" style={{ marginTop: 12 }}>
-            {query.genres.map((g) => (
+            {query.genres?.map((g) => (
               <Link key={g} className="chip is-active" href={chipHref({ genreDel: g })}>
                 {GENRE_LABELS[g] ?? g} ✕
               </Link>
             ))}
+            {query.year ? (
+              <Link className="chip is-active" href={chipHref({ year: null })}>
+                Год: {query.year} ✕
+              </Link>
+            ) : null}
           </div>
         ) : null}
       </aside>

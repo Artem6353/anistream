@@ -113,17 +113,27 @@ export async function getSchedule(now = Date.now()): Promise<WeekSchedule> {
   };
 }
 
-/** Неделя Пн–Вс МСК для доски расписания. */
-export async function getWeekSchedule(): Promise<WeekSchedule & { live: boolean }> {
-  const { start, end } = weekBounds();
-  const all = await getSchedule();
-  const entries = all.entries.filter((e) => {
-    const ms = e.at;
-    return ms >= start * 1000 && ms < end * 1000;
-  });
+/**
+ * Неделя Пн–Вс МСК для доски расписания.
+ *
+ * P2, GB-05: раньше брали getSchedule() (окно now−2…now+8 дней) и фильтровали по
+ * границам недели — в четверг–воскресенье понедельник и вторник начала недели в
+ * окно не попадали и пропадали с доски. Теперь неделя читается своим окном
+ * [weekBounds.start, weekBounds.end) и из БД, и из каталожного fallback.
+ */
+export async function getWeekSchedule(now = Date.now()): Promise<WeekSchedule & { live: boolean }> {
+  const { start, end } = weekBounds(0, now);
+  const startMs = start * 1000;
+  const endMs = end * 1000;
+  const fromDb = await readDbWindow(startMs, endMs);
+  const raw = fromDb && fromDb.length ? fromDb : catalogWeek(startMs, endMs);
+  /* [start, end): серия в 00:00 следующего понедельника относится уже к новой неделе. */
+  const entries = raw.filter((e) => e.at >= startMs && e.at < endMs).sort((a, b) => a.at - b.at);
+  const freshAt = entries.reduce((m, e) => (e.at > m ? e.at : m), 0) || null;
+  const source: ScheduleSource = entries.length ? (fromDb && fromDb.length ? 'db' : 'catalog') : 'empty';
   /* `live` сохранён для совместимости с API-контрактом (/api/schedule), но больше
      не означает «демо»: true — данные из БД воркера, false — каталожный fallback. */
-  return { ...all, entries, live: all.source === 'db' };
+  return { entries, source, freshAt, live: source === 'db' };
 }
 
 /** Эфиры конкретного дня (МСК): блок «Сегодня» на главной и в сайдбаре. */

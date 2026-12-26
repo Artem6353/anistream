@@ -20,9 +20,11 @@ export function todayIndex(): number {
   return mskDayIndex(Date.now());
 }
 
-/** Границы недели (Пн 00:00 МСК … +7 суток) в unix-секундах. */
-export function weekBounds(offsetWeeks = 0): { start: number; end: number } {
-  const now = new Date();
+/** Границы недели (Пн 00:00 МСК … +7 суток) в unix-секундах.
+    `now` — точка отсчёта (мс), по умолчанию текущее время; параметр нужен тестам и
+    недельной выборке расписания (P2, GB-05), чтобы окно и «сейчас» были одним моментом. */
+export function weekBounds(offsetWeeks = 0, nowMs: number = Date.now()): { start: number; end: number } {
+  const now = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(now);

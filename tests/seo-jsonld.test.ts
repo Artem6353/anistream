@@ -13,6 +13,8 @@ vi.mock('@/lib/catalog', () => ({
   getTitle: h.getTitle,
   loadTitles: () => [],
   similarTitles: () => [],
+  /* P2, GB-04: страница тайтла дочитывает связи/персонажей; в этом тесте каталог мокнут. */
+  ensureTitleExtras: async () => {},
 }));
 
 vi.stubGlobal('fetch', vi.fn(async () => Response.json([])));
