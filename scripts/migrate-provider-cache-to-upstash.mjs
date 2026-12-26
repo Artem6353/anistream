@@ -25,6 +25,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { decodeEpisodeCacheValue, encodeEpisodeCacheValue } from '../lib/providers/cache-codec.mjs';
+import { prefixedKey, resolveKeyPrefix } from '../lib/providers/cache-key-prefix.mjs';
 
 const DAY_MS = 86_400_000;
 const DEFAULT_RETENTION_DAYS = 30;
@@ -260,8 +261,17 @@ export function estimateMigrationFootprint(entries, now = Date.now(), retentionM
   };
 }
 
-export const upstashEpisodeKey = (cacheKey) => 'ep:' + cacheKey;
-export const upstashIndexKey = (slug) => 'epidx:' + slug;
+/* Ключи пишутся в то же пространство, что и lib/providers/cache-kv.ts:
+   дефолт aninova:staging:, production задаёт UPSTASH_KEY_PREFIX явно (none — легаси). */
+export const upstashEpisodeKey = (cacheKey, prefix = resolveKeyPrefix(process.env)) =>
+  prefixedKey('ep:' + cacheKey, prefix);
+export const upstashIndexKey = (slug, prefix = resolveKeyPrefix(process.env)) =>
+  prefixedKey('epidx:' + slug, prefix);
+
+/** Префикс ключей из того же источника, что URL/токен (process.env → .env → .env.local). */
+function configuredKeyPrefix() {
+  return resolveKeyPrefix({ UPSTASH_KEY_PREFIX: getEnv('UPSTASH_KEY_PREFIX') });
+}
 
 function storedRecord(raw, label) {
   if (raw == null || raw === '') return null;
@@ -566,6 +576,7 @@ async function main() {
   console.log('Source file: ' + cacheFile);
   console.log('Source fingerprint: ' + sourceFingerprint.slice(0, 12));
   console.log('Retention for migrated source records: ' + retentionDays + ' days');
+  console.log('Redis key prefix: ' + (configuredKeyPrefix() || '(none)'));
   console.log('Source file bytes: ' + sourceFileBytes);
   console.log('Cache keys: ' + stats.cacheKeys);
   console.log('Episode keys: ' + stats.episodeKeys);
@@ -650,13 +661,14 @@ async function main() {
   let addedSources = 0;
   let batchesCompleted = 0;
 
+  const keyPrefix = configuredKeyPrefix();
   while (progress.nextIndex < entries.length) {
     const commandsBeforeBatch = commandsUsed;
     const batch = entries.slice(progress.nextIndex, progress.nextIndex + batchSize);
     const slugs = [...new Set(batch.map((entry) => entry.slug))];
     const redisKeys = [
-      ...batch.map((entry) => upstashEpisodeKey(entry.key)),
-      ...slugs.map(upstashIndexKey),
+      ...batch.map((entry) => upstashEpisodeKey(entry.key, keyPrefix)),
+      ...slugs.map((slug) => upstashIndexKey(slug, keyPrefix)),
     ];
 
     if (commandsUsed + 1 > commandBudget) break;
@@ -688,7 +700,7 @@ async function main() {
       const ttlSeconds = Math.max(1, Math.ceil(merged.record.ttlMs / 1000));
       writeCommands.push([
         'SET',
-        upstashEpisodeKey(entry.key),
+        upstashEpisodeKey(entry.key, keyPrefix),
         encodeEpisodeCacheValue(merged.record),
         'EX',
         ttlSeconds,
@@ -703,7 +715,7 @@ async function main() {
       if (!mergedIndex.changed) continue;
       writeCommands.push([
         'SET',
-        upstashIndexKey(slug),
+        upstashIndexKey(slug, keyPrefix),
         JSON.stringify(mergedIndex.episodes),
         'EX',
         INDEX_TTL_SECONDS,

@@ -48,7 +48,9 @@ function runCli(args: string[], extraEnv: Record<string, string> = {}) {
        поэтому подтверждают его переменной окружения. */
     const child = spawn(process.execPath, [scriptPath, ...args], {
       cwd: process.cwd(),
-      env: { ...process.env, ALLOW_LEGACY_UPSTASH_SEED: '1', ...extraEnv },
+      /* Легаси-ожидания этого файла — ключи без префикса (UPSTASH_KEY_PREFIX=none);
+         staging-дефолт aninova:staging: проверяется отдельным тестом ниже. */
+      env: { ...process.env, ALLOW_LEGACY_UPSTASH_SEED: '1', UPSTASH_KEY_PREFIX: 'none', ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -182,6 +184,33 @@ describe('safe Upstash cache migration CLI', () => {
     expect(secondRun.code).toBe(0);
     expect(secondRun.stdout).toContain('checkpoint is already complete');
     expect(secondRun.stdout).not.toContain(token);
+  });
+
+  it('writes into aninova:staging:* by default and leaves legacy unprefixed keys untouched', async () => {
+    const now = Date.now();
+    const file = writeCache({
+      'ep:series:1': cacheEntry([source('kodik', 'https://kodik.example/episode/1')], 3_600_000, now),
+    });
+    const redis = new Map<string, string>();
+    redis.set('ep:ep:series:1', JSON.stringify(cacheEntry([source('cvh', 'https://player.example/old')], 3_600_000, now)));
+    const endpoint = await startFakeUpstash(redis);
+    const progressFile = path.join(tempDir, 'progress-prefixed.json');
+
+    const result = await runCli(
+      ['--file', file, '--progress-file', progressFile, '--apply', '--batch-size', '10', '--max-commands', '100'],
+      { UPSTASH_REDIS_REST_URL: endpoint, UPSTASH_REDIS_REST_TOKEN: 'test-token', UPSTASH_KEY_PREFIX: '' },
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('Redis key prefix: aninova:staging:');
+    expect(redis.has('aninova:staging:ep:ep:series:1')).toBe(true);
+    expect(JSON.parse(redis.get('aninova:staging:epidx:series') || '[]')).toEqual([1]);
+    const migrated = decodeEpisodeCacheValue(redis.get('aninova:staging:ep:ep:series:1') || '{}');
+    expect(migrated.sources.sources.map((item: { providerId: string }) => item.providerId)).toEqual(['kodik']);
+    /* Легаси-ключи production-пространства не изменялись и не удалялись. */
+    const legacy = decodeEpisodeCacheValue(redis.get('ep:ep:series:1') || '{}');
+    expect(legacy.sources.sources.map((item: { providerId: string }) => item.providerId)).toEqual(['cvh']);
+    expect([...redis.keys()].filter((key) => !key.startsWith('aninova:staging:')).sort()).toEqual(['ep:ep:series:1']);
   });
 
   it('rejects a command budget too small for one worst-case batch before contacting Redis', async () => {
