@@ -52,7 +52,9 @@ jobs:
         id: qa
         env:
           QA_BASE_URL: ${{ inputs.base_url || vars.PRODUCTION_URL || 'https://aninova-catalog.vercel.app' }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+# ВАЖНО: секрет SUPABASE_URL устарел (401 Invalid API key с 14.12.2026). Актуальный URL
+# проекта — NEXT_PUBLIC_SUPABASE_URL (как в sync-*/hydrate/db-size/audit-episode-coverage).
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           QA_ALLOW_WRITES: ${{ inputs.allow_writes && '1' || '' }}

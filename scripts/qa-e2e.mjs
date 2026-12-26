@@ -23,7 +23,8 @@ import { writeFileSync, existsSync } from 'node:fs';
 const BASE = (process.env.QA_BASE_URL ?? process.env.SMOKE_URL ?? 'https://aninova-catalog.vercel.app').replace(/\/$/, '');
 const TIMEOUT_MS = Number(process.env.QA_TIMEOUT_MS ?? 25_000);
 const ALLOW_WRITES = process.env.QA_ALLOW_WRITES === '1';
-const SUPA_URL = (process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').replace(/\/$/, '');
+/* NEXT_PUBLIC_SUPABASE_URL приоритетнее: секрет SUPABASE_URL устарел (401 с 14.12.2026). */
+const SUPA_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL ?? '').replace(/\/$/, '');
 const SUPA_KEY = process.env.SUPABASE_SERVICE_KEY ?? '';
 
 const results = [];
