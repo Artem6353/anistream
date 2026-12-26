@@ -1,0 +1,36 @@
+name: Comics public views canary (staging)
+
+# Stage 3: remote canary for the nine owner-rights public Comics views.
+# Every run reads them through real PostgREST as `anon` (must be 200) and
+# checks that a direct read of public.comic_works is still denied (401/42501).
+# Staging only: the script refuses any host other than the staging origin.
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: '*/30 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comics-public-views-canary
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Probe nine public views and closed base table
+        env:
+          COMICS_CANARY_SUPABASE_URL: ${{ secrets.COMICS_CANARY_SUPABASE_URL }}
+          COMICS_CANARY_SUPABASE_ANON_KEY: ${{ secrets.COMICS_CANARY_SUPABASE_ANON_KEY }}
+        run: node scripts/comics-public-views-canary.mjs

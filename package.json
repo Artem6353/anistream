@@ -44,6 +44,7 @@
     "audit:episodes:db": "node scripts/audit-episode-coverage.mjs --source=db --summary .cache/episode-coverage-summary.txt",
     "check:db-size": "node scripts/check-db-size.mjs",
     "comics:views:audit": "node scripts/comics-public-view-audit.mjs",
+    "comics:views:canary": "node scripts/comics-public-views-canary.mjs",
     "qa:e2e": "node scripts/qa-e2e.mjs"
   },
   "dependencies": {
