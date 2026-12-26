@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { filterCatalog, genreStats, yearsAvailable } from '@/lib/catalog';
+import { cachedCatalogPage } from '@/lib/catalog-cache';
 import type { CatalogQuery, SortKey, TitleStatus, TitleType } from '@/lib/types';
 import { GENRE_LABELS, LENGTH_BUCKETS, SORT_LABELS, STATUS_LABELS, TYPE_LABELS } from '@/lib/labels';
 import { PosterCard } from '@/components/anime/PosterCard';
@@ -44,7 +45,9 @@ export default async function CatalogPage({ searchParams }: Props) {
       return Number.isFinite(n) && n > 0 ? n : 1;
     })(),
   };
-  const result = filterCatalog(query);
+  /* P5: страница каталога (фильтры + сортировка + page) кэшируется в Redis на 5 мин.
+     Ключ catalog:page:v1:<hash> под префиксом пространства; без Redis — прежний расчёт. */
+  const result = await cachedCatalogPage(query, () => filterCatalog(query));
   const years = yearsAvailable();
   const genres = genreStats();
 

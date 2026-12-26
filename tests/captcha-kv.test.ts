@@ -117,7 +117,8 @@ describe('providers cache: Upstash KV (P0-5)', () => {
     } as unknown as import('@/lib/providers/types').EpisodeSources;
 
     await mod.cacheSet(key, sources);
-    expect(calls.some((c) => c[0] === 'SET' && String(c[1]) === `ep:${key}`)).toBe(true);
+    /* P5: без UPSTASH_KEY_PREFIX ключи пишутся в staging-пространство aninova:staging:. */
+    expect(calls.some((c) => c[0] === 'SET' && String(c[1]) === `aninova:staging:ep:${key}`)).toBe(true);
     expect(store.size).toBeGreaterThan(0);
 
     const got = await mod.cacheGet(key);
