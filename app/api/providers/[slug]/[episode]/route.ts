@@ -5,6 +5,7 @@ import { maxEpisodeNumberDb } from '@/lib/episode-route';
 import { resolveEpisodeSources, contextFromTitle, providersWithAvailability } from '@/lib/providers';
 import { providerResponseCacheControl } from '@/lib/providers/response-cache';
 import { adminCookieName, timingSafeEqualString, verifyAdminCookie } from '@/lib/admin-auth';
+import { checkEmbedRateLimit } from '@/lib/embed-rate-limit';
 
 export const revalidate = 0;
 
@@ -77,6 +78,17 @@ const errMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * любой сбой отвечает JSON { error, message } с кодом 500 (404/400 сохранены).
  */
 export async function GET(request: Request, { params }: Props) {
+  /* GB-03 (P7): per-IP лимит на отдачу embed URL — свой бакет роута, до любых
+     обращений к каталогу/БД/бриджам. Сервисная гидрация с верным x-backfill-token
+     идёт в отдельный бакет BACKFILL_RATE_LIMIT (см. lib/embed-rate-limit.ts). */
+  const limit = checkEmbedRateLimit(request);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'rate limited', message: 'Слишком много запросов к источникам, попробуйте через минуту.' },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } },
+    );
+  }
+
   let slug: string;
   let episodeRaw: string;
   try {
