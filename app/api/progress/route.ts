@@ -1,5 +1,6 @@
 import { apiError, apiOk, getAuthContext, readJson } from '@/lib/auth/route-helpers';
 import { unitForKind, validateProgressInput, type WorkKind } from '@/lib/account/library';
+import { emitActivity } from '@/lib/social/activity';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,5 +51,13 @@ export async function PUT(request: Request) {
     return apiError(500, 'Не удалось сохранить прогресс');
   }
   const row = Array.isArray(data) ? data[0] : data;
+  const workId = (body.work_id as string).trim();
+  await emitActivity(ctx.supabase, {
+    type: 'watch',
+    kind,
+    workId,
+    dedupeKey: `watch:${ctx.user.id}:${kind}:${workId}:${unitForKind(kind)}:${body.unit_number}`,
+    payload: { unit: unitForKind(kind), unit_number: body.unit_number, completed: body.completed === true },
+  });
   return apiOk({ progress: row });
 }
