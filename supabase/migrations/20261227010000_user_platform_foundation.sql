@@ -309,7 +309,12 @@ grant execute on function public.upsert_user_progress(text, text, text, integer,
 
 -- ---------------------------------------------------------------------------
 -- 5. privacy-safe public views (owner-rights; no user_id, email, settings, timezone, progress)
+--    A legacy ledger-only view public_profiles (columns user_id/biography/... from the
+--    reverted v1 platform migration) may still exist on an environment that applied it;
+--    CREATE OR REPLACE cannot remove columns, so drop it first (no dependents; grants
+--    are re-issued below). No-op on a clean database.
 -- ---------------------------------------------------------------------------
+drop view if exists public.public_profiles;
 create or replace view public.public_profiles with (security_barrier = true) as
 select
   username,
