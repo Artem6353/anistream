@@ -81,11 +81,14 @@ $pre_guard$;
 
 -- ---------------------------------------------------------------------------
 -- 2. Novel kinds. Does not change any pinned public view body.
+--    'unknown' is kept: it is the column default since 20261125 and existing
+--    catalogue rows (staging: 216) carry it, so dropping it would fail the
+--    constraint validation and break inserts that rely on the default.
 -- ---------------------------------------------------------------------------
 alter table public.comic_works drop constraint if exists comic_works_kind_check;
 alter table public.comic_works add constraint comic_works_kind_check
   check (kind in ('manga', 'manhwa', 'manhua', 'webtoon', 'comic', 'one_shot',
-                  'novel', 'light_novel', 'web_novel'));
+                  'unknown', 'novel', 'light_novel', 'web_novel'));
 
 -- ---------------------------------------------------------------------------
 -- 3. Hosted chapter pages (images). Only for licensed_hosted chapters with an
