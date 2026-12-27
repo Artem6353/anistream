@@ -3,7 +3,7 @@
 **Дата:** 2026-12-28
 **Проект:** Vercel `anistream` (`prj_t41td7pIl7r5G1KHyeIgM0LWCdH2`), план Hobby, регион `iad1`
 **База:** `integration/aninova-full-stack-2026-12` @ `9fcf607`
-**Ветка:** `fix/vercel-isr-usage-optimization` (worktree `aninova-vercel-isr-opt`), PR — отдельный, **не смержен**
+**Ветка:** `fix/vercel-isr-usage-optimization` (worktree `aninova-vercel-isr-opt`), запушена в `origin` (7 коммитов + этот отчёт, HEAD `16d2bee`). PR автоматически создать не удалось: GitHub API вернул 403/FORBIDDEN «Resource not accessible by personal access token» (у доступного токена нет права Pull Requests: write), `gh` CLI отсутствует. Ветка готова к PR, ссылка на создание — в разделе J.
 **Прод на момент работы:** деплой `5d983d5` от 2026-12-21 (`dpl_BVrwNkXkB2ipz5pUcUULCp7bTr7K`), на 39 коммитов позади integration. **Релиз в прод не выполнялся** — все цифры «после» ниже являются локальными замерами и расчётной проекцией, а не измеренным прод-эффектом.
 
 ---
@@ -384,7 +384,7 @@ effectiveRevalidate = min(route.revalidate, ...fetch.next.revalidate)
 
 ## J. Действия владельца
 
-1. **Проверить и смержить PR** из ветки `fix/vercel-isr-usage-optimization` в `integration/aninova-full-stack-2026-12` (PR создан, не смержен; интеграционная ветка и `main` не изменялись).
+1. **Создать PR и смержить** ветку `fix/vercel-isr-usage-optimization` в `integration/aninova-full-stack-2026-12`. PR агентом не создан (токену не хватило права Pull Requests: write, 403; `gh` CLI нет), но ветка запушена. Ссылка на создание PR с предзаполненным описанием: https://github.com/Artem6353/anistream/compare/integration/aninova-full-stack-2026-12...fix/vercel-isr-usage-optimization?expand=1. Интеграционная ветка и `main` не изменялись, мерж не выполнялся.
 2. **Выполнить релиз в прод** по вашему обычному процессу (агент не запускал `vercel --prod`, промоушен, откат и не менял настройки/домены/переменные прода). До релиза прод остаётся на `5d983d5`, метрики не изменятся.
 3. **Проверить переменную окружения `EPISODES_DB_REVALIDATE_SEC` в Vercel** (Production): она должна быть **не задана или ≥ 3600**. Если там стоит 300 (или меньше 3600), онгоинг-страницы продолжат ревалидироваться каждые 5 минут, и значительная часть эффекта потеряется. Агент не читал и не менял env-переменные.
 4. **После релиза (24–48 часов, затем полный цикл)** проверить Usage: ISR Writes (цель ≤150K/cycle, ориентир ~40–60K при снижении MISS или ~138K в консервативном сценарии), Fluid Active CPU (ожидается запас ≥25% к 4 ч), Fast Origin Transfer (≤70–75% лимита), Deployment Storage, Function Invocations. Зафиксировать фактические значения.
