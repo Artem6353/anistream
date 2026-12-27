@@ -13,6 +13,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/config/providers.config', () => ({
   getProvidersConfig: mocks.getConfig,
+  /* P3, GB-09: registry читает этот же флаг доступности CVH. */
+  cvhDirectDiscoveryEnabled: () => true,
+}));
+
+/* P3, GB-08: registry теперь импортирует circuit breaker; в этом тесте он не нужен
+   (иначе module читал/писал бы .cache/circuit.json рабочей копии). */
+vi.mock('@/lib/providers/circuitBreaker', () => ({
+  isOpen: () => false,
+  recordOk: vi.fn(),
+  recordFail: vi.fn(),
 }));
 
 vi.mock('@/lib/providers/cache', () => ({

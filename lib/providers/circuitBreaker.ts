@@ -6,7 +6,9 @@ const FILE = '.cache/circuit.json';
 const THRESHOLD = 5;
 const COOLDOWN = 5 * 60_000;
 
-type State = { fails: number; openedAt: number };
+/* halfOpen — контур остыл и ждёт один пробный запрос (P3, GB-08): если проба
+   снова падает, контур открывается сразу, а не ждёт пяти новых сбоев подряд. */
+type State = { fails: number; openedAt: number; halfOpen?: boolean };
 let cache: Record<string, State> | null = null;
 
 function load(): Record<string, State> {
@@ -31,6 +33,7 @@ export function isOpen(provider: string): boolean {
   if (Date.now() - st.openedAt > COOLDOWN) {
     // half-open: разрешаем один пробный запрос
     st.openedAt = 0;
+    st.halfOpen = true;
     persist();
     return false;
   }
@@ -47,9 +50,10 @@ export function recordFail(provider: string) {
   const c = load();
   const st = c[provider] ?? (c[provider] = { fails: 0, openedAt: 0 });
   st.fails += 1;
-  if (st.fails >= THRESHOLD) {
+  if (st.fails >= THRESHOLD || st.halfOpen) {
     st.openedAt = Date.now();
     st.fails = 0;
+    st.halfOpen = false;
   }
   persist();
 }
