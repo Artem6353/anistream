@@ -1,13 +1,15 @@
 name: CI
 # CI runs on the production/development branches and on the active integration
 # line. The explicit ISR optimization branch push trigger lets this PR receive
-# a real Actions run even though its base is an integration branch.
+# a real Actions run even though its base is an integration branch. Stacked
+# feature PRs targeting intermediate feat/**, fix/** or automation/** branches
+# are covered through pull_request (push events for them are not duplicated).
 on:
   push:
     branches: [main, dev, 'integration/**', 'fix/vercel-isr-usage-optimization']
     paths-ignore: ['docs/**', '*.md']
   pull_request:
-    branches: [main, dev, 'integration/**']
+    branches: [main, dev, 'integration/**', 'feat/**', 'fix/**', 'automation/**']
     types: [opened, synchronize, reopened, labeled]
 permissions:
   contents: read

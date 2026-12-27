@@ -39,11 +39,13 @@ export async function POST(request: Request) {
   }
   if (!result.found) return NextResponse.json({ error: 'тайтл не найден' }, { status: 404 });
 
-  /* Инвалидируем ISR-кэш точечно (P0, 2026-12): страница тайтла, главная, каталог,
-     индексы и жанровые страницы именно его жанров. Раньше здесь был
-     revalidatePath('/', 'layout'), инвалидировавший весь сайт (≈780 страниц) после
-     каждого скрытия — лавина ISR-записей. В DB-режиме in-memory кэш уже обновлён
-     внутри setTitleHidden(). */
+  /* Инвалидируем ISR-кэш точечно (P0, 2026-12): литеральные срезы (страница тайтла,
+     главная, каталог, индексы, топ/сезоны/расписание/подборки и жанровые страницы
+     именно его жанров) + динамические маршруты каталога с type='page'
+     (/genre/[slug], /genre/[slug]/[page], /season/[slug]). Hide и show идут одним
+     путём. Раньше здесь был revalidatePath('/', 'layout'), инвалидировавший весь
+     сайт (≈780 страниц) после каждого скрытия — лавина ISR-записей. В DB-режиме
+     in-memory кэш уже обновлён внутри setTitleHidden(). */
   const title = getTitle(slug);
   const { paths, failed } = revalidateTitleChange(revalidatePath, { slug, genres: title?.genres });
   if (failed.length) {

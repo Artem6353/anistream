@@ -8,7 +8,13 @@ import {
   effectiveRevalidate,
   ongoingProgressRevalidate,
 } from '../lib/cache-policy';
-import { CATALOG_INVALIDATION_PATHS, revalidateTitleChange, titleInvalidationPaths } from '../lib/revalidate-title';
+import {
+  CATALOG_INVALIDATION_PATHS,
+  DYNAMIC_INVALIDATION_TARGETS,
+  revalidateTitleChange,
+  titleInvalidationPaths,
+  titleInvalidationTargets,
+} from '../lib/revalidate-title';
 
 /**
  * P0 (Vercel resource incident, 2026-12): регрессионные проверки политики кэша.
@@ -113,11 +119,15 @@ describe('контракт исходников: литералы revalidate с�
     expect(hide).not.toMatch(/revalidatePath\(\s*'\/',\s*'layout'\s*\)/);
     expect(hide).toContain('revalidateTitleChange(revalidatePath');
     expect(hide).not.toMatch(/revalidatePath\(\s*'\/'\s*\)/);
+    /* В исполняемом коде роута нет ни одного 'layout' (ни вызова, ни второго аргумента). */
+    expect(hide).not.toMatch(/['"]layout['"]/);
   });
 });
 
 describe('revalidateTitleChange: точечная идемпотентная инвалидация', () => {
-  it('возвращает детерминированный список без дублей', () => {
+  const DYNAMIC_PATTERNS = ['/genre/[slug]', '/genre/[slug]/[page]', '/season/[slug]'];
+
+  it('titleInvalidationPaths: детерминированный список литералов без дублей', () => {
     const input = { slug: 'one-piece', genres: ['Action', ' action ', 'Comedy', '', '  '] };
     const a = titleInvalidationPaths(input);
     const b = titleInvalidationPaths(input);
@@ -128,42 +138,103 @@ describe('revalidateTitleChange: точечная идемпотентная и�
     expect(a).toContain('/genre/comedy');
     expect(a.filter((p) => p === '/genre/action')).toHaveLength(1);
     for (const p of CATALOG_INVALIDATION_PATHS) expect(a).toContain(p);
-    /* Никаких шаблонных/широких путей и layout-инвалидации. */
+    /* Литеральный список не содержит шаблонных/широких путей и layout. */
     expect(a.every((p) => p.startsWith('/') && !p.includes('[') && p !== '/*')).toBe(true);
   });
 
-  it('вызывает revalidate ровно один раз на путь; повторный вызов идемпотентен', () => {
-    const calls: string[] = [];
-    const revalidate = vi.fn((p: string) => calls.push(p));
+  it('типизированные цели: литералы без type, динамические маршруты каталога — только с type="page"', () => {
+    const input = { slug: 'one-piece', genres: ['Action', ' action ', 'Comedy'] };
+    const targets = titleInvalidationTargets(input);
+    const literals = titleInvalidationPaths(input);
+
+    expect(targets).toEqual(titleInvalidationTargets(input));
+    const keys = targets.map((t) => `${t.type ?? ''}:${t.path}`);
+    expect(new Set(keys).size).toBe(keys.length);
+
+    for (const literal of literals) expect(targets).toContainEqual({ path: literal });
+    expect(targets).toContainEqual({ path: '/genre/action' });
+    expect(targets).toContainEqual({ path: '/genre/comedy' });
+    for (const pattern of DYNAMIC_PATTERNS) expect(targets).toContainEqual({ path: pattern, type: 'page' });
+
+    for (const t of targets) {
+      if (t.path.includes('[')) expect(t.type, t.path).toBe('page');
+      else expect(t.type, t.path).toBeUndefined();
+      expect(t.type).not.toBe('layout');
+    }
+    expect(targets).toHaveLength(literals.length + DYNAMIC_PATTERNS.length);
+  });
+
+  it('регресс: все затронутые динамические маршруты каталога покрыты паттернами с "page"', () => {
+    /* Маршруты, где отображается тайтл и которые Next инвалидирует только по паттерну
+       с type='page' (иначе warning и никакого эффекта). Паттерн должен совпадать
+       с реальным файлом маршрута; у /genre/[slug]/[page] собственный route module page,
+       поэтому он не покрывается паттерном /genre/[slug]. */
+    const routes: Record<string, string> = {
+      '/genre/[slug]': 'app/genre/[slug]/page.tsx',
+      '/genre/[slug]/[page]': 'app/genre/[slug]/[page]/page.tsx',
+      '/season/[slug]': 'app/season/[slug]/page.tsx',
+    };
+    expect(DYNAMIC_INVALIDATION_TARGETS).toHaveLength(DYNAMIC_PATTERNS.length);
+    for (const pattern of DYNAMIC_PATTERNS) {
+      expect(DYNAMIC_INVALIDATION_TARGETS).toContainEqual({ path: pattern, type: 'page' });
+      const file = src(routes[pattern]);
+      expect(file, pattern).toMatch(/export const revalidate = \d+;/);
+      expect(file, pattern).toMatch(/export function generateStaticParams\(\)/);
+    }
+    expect(DYNAMIC_INVALIDATION_TARGETS.every((t) => t.type === 'page' && t.path.includes('['))).toBe(true);
+  });
+
+  it('вызывает revalidate: паттерны — с "page", литералы — с одним аргументом; повтор идемпотентен', () => {
+    const revalidate = vi.fn<(path: string, type?: string) => void>();
     const input = { slug: 'chainsaw-man', genres: ['action', 'action', 'fantasy'] };
     const first = revalidateTitleChange(revalidate, input);
     const second = revalidateTitleChange(revalidate, input);
+    const expected = titleInvalidationTargets(input);
+
     expect(first.failed).toEqual([]);
     expect(second.paths).toEqual(first.paths);
-    expect(revalidate).toHaveBeenCalledTimes(first.paths.length * 2);
-    expect(new Set(calls).size).toBe(first.paths.length);
-    expect(calls).not.toContain('/layout');
+    expect(first.paths).toEqual(expected.map((t) => t.path));
+    expect(revalidate).toHaveBeenCalledTimes(expected.length * 2);
+
+    const calls = revalidate.mock.calls;
+    /* За два прогона нет ни одного дубля (ключ — путь + тип). */
+    expect(new Set(calls.map((c) => JSON.stringify(c))).size).toBe(expected.length);
+    for (const pattern of DYNAMIC_PATTERNS) {
+      expect(calls).toContainEqual([pattern, 'page']);
+    }
+    for (const literal of titleInvalidationPaths(input)) {
+      expect(calls).toContainEqual([literal]);
+    }
+    expect(calls.some((c) => c[1] === 'layout')).toBe(false);
+    expect(calls.some((c) => c[1] === 'page' && !String(c[0]).includes('['))).toBe(false);
   });
 
-  it('сбой инвалидации одного пути не мешает остальным и не бросает', () => {
-    const ok: string[] = [];
+  it('сбой одного пути или паттерна не мешает остальным и не бросает', () => {
+    const ok: Array<[string, string | undefined]> = [];
     const res = revalidateTitleChange(
-      (p) => {
-        if (p === '/') throw new Error('cache unavailable');
-        ok.push(p);
+      (p, type) => {
+        if (p === '/' || p === '/genre/[slug]/[page]') throw new Error('cache unavailable');
+        ok.push([p, type]);
       },
       { slug: 'one-piece', genres: ['action'] },
     );
-    expect(res.failed).toEqual(['/']);
-    expect(ok).toContain('/anime/one-piece');
-    expect(ok).toContain('/genre/action');
-    expect(ok).toContain('/catalog');
+    expect(res.failed).toEqual(['/', '/genre/[slug]/[page]']);
+    expect(res.paths).toContain('/genre/[slug]/[page]');
+    expect(ok).toContainEqual(['/anime/one-piece', undefined]);
+    expect(ok).toContainEqual(['/genre/action', undefined]);
+    expect(ok).toContainEqual(['/catalog', undefined]);
+    expect(ok).toContainEqual(['/genre/[slug]', 'page']);
+    expect(ok).toContainEqual(['/season/[slug]', 'page']);
   });
 
-  it('без жанров и с пустым slug не добавляет мусорных путей', () => {
+  it('без жанров и с пустым slug: литералы без мусора, паттерны на месте', () => {
     const paths = titleInvalidationPaths({ slug: '  ', genres: null });
     expect(paths).toEqual([...CATALOG_INVALIDATION_PATHS]);
     expect(paths.every((p) => !p.startsWith('/anime/') && !p.startsWith('/genre/'))).toBe(true);
+
+    const targets = titleInvalidationTargets({ slug: '  ', genres: null });
+    expect(targets.map((t) => t.path)).toEqual([...CATALOG_INVALIDATION_PATHS, ...DYNAMIC_PATTERNS]);
+    for (const pattern of DYNAMIC_PATTERNS) expect(targets).toContainEqual({ path: pattern, type: 'page' });
   });
 });
 

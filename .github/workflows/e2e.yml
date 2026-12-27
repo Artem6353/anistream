@@ -1,9 +1,14 @@
 name: E2E (Playwright)
+# Playwright + Lighthouse gate must run not only for main/dev, but also for the
+# active integration line (PR #97 targets it) and for stacked feature PRs whose
+# base is an intermediate feat/**, fix/** or automation/** branch. Pushes to
+# integration/** are covered too; PR #97 is covered through its integration base
+# (a separate push trigger for its head branch would duplicate the same run).
 on:
   push:
-    branches: [main]
+    branches: [main, 'integration/**']
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, 'integration/**', 'feat/**', 'fix/**', 'automation/**']
   workflow_dispatch:
 permissions:
   contents: read
