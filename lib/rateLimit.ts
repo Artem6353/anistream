@@ -41,6 +41,13 @@ export const LIMITS: { prefix: string; limit: number }[] = [
   { prefix: '/api/reco', limit: 30 },
   { prefix: '/api/availability', limit: 60 },
   // Аудит P1-2: writable и тяжёлые роуты, ранее без лимитов
+  // Направление C: уведомления, push-подписки, cron и статус автоматизации.
+  // Специфичные правила ДО общих (/api/notifications, /api/automation).
+  { prefix: '/api/notifications/preferences', limit: 60 },
+  { prefix: '/api/notifications/push', limit: 20 },
+  { prefix: '/api/notifications', limit: 120 },
+  { prefix: '/api/cron', limit: 30 },
+  { prefix: '/api/automation', limit: 30 },
   { prefix: '/api/push', limit: 10 },
   { prefix: '/api/social/captcha', limit: 20 },
   { prefix: '/api/social/feed', limit: 30 },

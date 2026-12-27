@@ -7,6 +7,7 @@ import { validateBio, validatePassword, validateUsername } from '@/lib/auth/vali
 import { useToast } from '@/components/ui/Toaster';
 import { library, useLibrary } from '@/lib/library';
 import { Switch } from '@/components/ui/Switch';
+import { NotificationSettings } from '@/components/notifications/NotificationSettings';
 import { clearLegacySession } from '@/lib/auth/session-bridge';
 import { notifyAuthChange } from '@/lib/auth-gate';
 import {
@@ -590,6 +591,7 @@ export function AccountSettings({ profile, email }: { profile: SafeProfile | nul
           onChange={(v) => setPrefs((p) => ({ ...p, notifications: { ...p.notifications, social: v } }))}
         />
         <p className="settings__note">Тихие часы, дайджесты и каналы доставки настраиваются в центре уведомлений.</p>
+        <NotificationSettings />
         <div className="settings__actions">
           <button type="button" className="ds-btn ds-btn--primary" onClick={savePrefs} disabled={savingPrefs}>
             {savingPrefs && <span className="ds-spinner" aria-hidden="true" />}
