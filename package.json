@@ -43,6 +43,7 @@
     "validate:catalog": "node scripts/validate-catalog.mjs",
     "audit:episodes:db": "node scripts/audit-episode-coverage.mjs --source=db --summary .cache/episode-coverage-summary.txt",
     "check:db-size": "node scripts/check-db-size.mjs",
+    "comics:views:audit": "node scripts/comics-public-view-audit.mjs",
     "qa:e2e": "node scripts/qa-e2e.mjs"
   },
   "dependencies": {
@@ -58,6 +59,7 @@
     "web-push": "^3.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.0",
     "@playwright/test": "^1.63.0",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",

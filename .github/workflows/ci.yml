@@ -26,9 +26,11 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_*.py'
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
       - run: npm ci
+      - name: Comics public views audit (PGlite, no Supabase)
+        run: npm run comics:views:audit
       # P0-4: уязвимости в прод-дереве (то, что реально уезжает на Netlify).
       # dev-дерево намеренно не проверяем: vitest/vite тянут умеренные advisories,
       # которые не попадают в рантайм. Порог — high; critical тоже ловится.

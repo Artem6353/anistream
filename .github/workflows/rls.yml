@@ -25,6 +25,24 @@ jobs:
       - name: read-only RLS oracles vs prod
         run: SMOKE_URL=${{ vars.PRODUCTION_URL || 'https://aninova-catalog.vercel.app' }} npm run check:rls
 
+  # B5.4 / B3: аудит девяти public-вью Comics на PGlite (PostgreSQL WASM) без
+  # Supabase/Docker/сети. security_invoker=on — не предупреждение, а FAIL:
+  # при дрейфе anon получает 42501 на базовых таблицах и /api/comics падает.
+  comics-views-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - name: Comics public views audit (PGlite, no Supabase)
+        run: npm run comics:views:audit
+      - name: Comics public views contracts (PGlite)
+        run: |
+          npx vitest run \
+            tests/comics-public-view-invoker.test.ts \
+            tests/comics-public-view-contract.test.ts
+
   local-contracts:
     runs-on: ubuntu-latest
     continue-on-error: true
