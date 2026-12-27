@@ -1,115 +1,308 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { use } from 'react';
-import { isSessionValid, supaRest, supaWhoami } from '@/lib/sync';
-import { timeAgo } from '@/lib/format';
 import Link from 'next/link';
+import { use, useCallback, useEffect, useState } from 'react';
 import { useToast } from '@/components/ui/Toaster';
+import { ReportForm } from '@/components/social/ReportForm';
+import { timeAgo } from '@/lib/format';
 
-interface Post {
-  id: string;
-  author_id: string;
-  text: string;
-  ts: string;
+interface Person {
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
 }
 
-/** Страница клуба: обсуждения + участники (ТЗ 20.2). */
+interface ClubMember extends Person {
+  role: 'owner' | 'member';
+  joined_at: string | null;
+}
+
+interface ClubPost {
+  id: string;
+  text: string;
+  created_at: string | null;
+  is_own: boolean;
+  author: Person;
+}
+
+interface ClubDetail {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  is_private: boolean;
+  created_at: string | null;
+  is_owner: boolean;
+  joined: boolean;
+  authenticated: boolean;
+  members: ClubMember[];
+  posts: ClubPost[];
+}
+
+/** Страница клуба: участники, обсуждения, вступление/выход, жалобы на сообщения. */
 export default function ClubPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = use(params);
-  const [club, setClub] = useState<{ id: string; name: string; description: string | null } | null>(null);
-  const [posts, setPosts] = useState<Post[]>([]);
-  const [names, setNames] = useState<Record<string, string>>({});
-  const [memberNames, setMemberNames] = useState<string[]>([]);
+  const [club, setClub] = useState<ClubDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
-  const [myUid, setMyUid] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [membershipBusy, setMembershipBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const toast = useToast();
 
-  useEffect(() => {
-    if (isSessionValid()) supaWhoami().then(setMyUid).catch(() => {});
-  }, []);
-
-  const load = async () => {
-    const cr = await supaRest('GET', `clubs?slug=eq.${encodeURIComponent(slug)}&select=id,name,description&limit=1`).catch(() => null);
-    const c = cr?.ok ? ((await cr.json()) as Array<{ id: string; name: string; description: string | null }>)[0] : null;
-    if (!c) return;
-    setClub(c);
-    const [pr, mr] = await Promise.all([
-      supaRest('GET', `club_posts?club_id=eq.${c.id}&select=id,author_id,text,ts&order=ts.desc&limit=100`).catch(() => null),
-      supaRest('GET', `club_members?club_id=eq.${c.id}&select=user_id`).catch(() => null),
-    ]);
-    const plist = pr?.ok ? ((await pr.json()) as Post[]) : [];
-    const mlist = mr?.ok ? ((await mr.json()) as Array<{ user_id: string }>) : [];
-    setPosts(plist);
-    const uids = [...new Set([...plist.map((p) => p.author_id), ...mlist.map((m) => m.user_id)])];
-    if (uids.length) {
-      const nr = await supaRest('GET', `profiles?user_id=in.(${uids.map((u) => encodeURIComponent(`"${u}"`)).join(',')})&select=user_id,username`).catch(() => null);
-      const nlist = nr?.ok ? ((await nr.json()) as Array<{ user_id: string; username: string | null }>) : [];
-      setNames(Object.fromEntries(nlist.map((n) => [n.user_id, n.username ?? 'аноним'])));
-      setMemberNames(mlist.map((m) => nlist.find((n) => n.user_id === m.user_id)?.username ?? 'аноним'));
-    } else {
-      setMemberNames([]);
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/social/clubs/${encodeURIComponent(slug)}`, { credentials: 'same-origin' });
+      const data = (await res.json().catch(() => ({}))) as { club?: ClubDetail; error?: string };
+      if (res.status === 404) {
+        setNotFound(true);
+        setClub(null);
+        return;
+      }
+      if (!res.ok || !data.club) {
+        setError(data.error ?? 'Не удалось загрузить клуб');
+        return;
+      }
+      setClub(data.club);
+      setNotFound(false);
+      setError(null);
+    } catch {
+      setError('Сеть недоступна. Попробуйте ещё раз.');
+    } finally {
+      setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    /* load() — async, setState после await; правило флагует вызов консервативно. */
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug]);
 
-  const send = async () => {
-    if (!myUid || !club || !text.trim()) return;
-    const r = await supaRest('POST', 'club_posts', { club_id: club.id, author_id: myUid, text: text.trim() });
-    if (!r?.ok) {
-      toast('Не удалось отправить');
-      return;
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load() асинхронный, setState после await
+    void load();
+  }, [load]);
+
+  const send = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (sending || !text.trim() || !club) return;
+    setSending(true);
+    setFormError(null);
+    try {
+      const res = await fetch(`/api/social/clubs/${encodeURIComponent(slug)}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text.trim() }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setFormError(data.error ?? 'Не удалось отправить сообщение');
+        return;
+      }
+      setText('');
+      toast('Сообщение отправлено');
+      await load();
+    } catch {
+      setFormError('Сеть недоступна. Попробуйте ещё раз.');
+    } finally {
+      setSending(false);
     }
-    setText('');
-    load();
   };
 
-  if (!club) return <div className="container empty-state"><h2>Клуб не найден</h2></div>;
+  const toggleMembership = async () => {
+    if (!club || membershipBusy) return;
+    if (!club.authenticated) {
+      toast('Сначала войдите в аккаунт');
+      return;
+    }
+    setMembershipBusy(true);
+    try {
+      const res = await fetch(`/api/social/clubs/${encodeURIComponent(slug)}/membership`, {
+        method: club.joined ? 'DELETE' : 'POST',
+        credentials: 'same-origin',
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        toast(data.error ?? 'Не удалось изменить участие');
+        return;
+      }
+      setFormError(null);
+      await load();
+    } catch {
+      toast('Сеть недоступна. Попробуйте ещё раз.');
+    } finally {
+      setMembershipBusy(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="container sp-stack" style={{ paddingTop: 16 }}>
+        <p className="sp-muted" aria-live="polite">Загружаем клуб…</p>
+      </div>
+    );
+  }
+
+  if (notFound) {
+    return (
+      <div className="container sp-stack" style={{ paddingTop: 16 }}>
+        <section className="sp-card">
+          <h1 className="sp-title">Клуб не найден</h1>
+          <p className="sp-muted" style={{ margin: 0 }}>Возможно, клуб удалён или является закрытым и недоступен для просмотра.</p>
+          <div className="sp-row">
+            <Link className="sp-btn sp-btn--primary sp-btn--sm" href="/clubs">К списку клубов</Link>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (!club) {
+    return (
+      <div className="container sp-stack" style={{ paddingTop: 16 }}>
+        <div className="sp-card" role="alert">
+          <p className="sp-error" style={{ margin: 0 }}>{error ?? 'Не удалось загрузить клуб'}</p>
+          <div className="sp-row">
+            <button type="button" className="sp-btn sp-btn--sm" onClick={() => void load()}>Повторить</button>
+            <Link className="sp-btn sp-btn--sm" href="/clubs">К клубам</Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const canWrite = club.joined && !(club.is_private && !club.authenticated);
 
   return (
-    <div className="container club">
-      <h1>{club.name}</h1>
-      <p className="stats__empty">{club.description ?? ''}</p>
-      <section>
-        <h2>Участники ({memberNames.length})</h2>
-        <p className="club__members">{memberNames.join(', ') || 'пока никого'}</p>
-      </section>
-      <section>
-        <h2>Обсуждения</h2>
-        {myUid ? (
-          <div className="club__composer">
-            <textarea className="input" rows={2} maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder="Написать в клуб…" />
-            <button type="button" className="btn btn--primary btn--md" onClick={send}>
-              Отправить
-            </button>
+    <div className="container club sp-stack" style={{ paddingTop: 16, paddingBottom: 32 }}>
+      <div className="sp-row sp-row--between">
+        <div>
+          <div className="sp-row">
+            <h1 className="sp-title" style={{ fontSize: 24 }}>{club.name}</h1>
+            {club.is_private ? <span className="sp-badge">Закрытый</span> : <span className="sp-badge sp-badge--accent">Открытый</span>}
           </div>
+          {club.description ? <p className="sp-text" style={{ marginTop: 6 }}>{club.description}</p> : null}
+        </div>
+        <div className="sp-row">
+          <Link className="sp-btn sp-btn--sm" href="/clubs">← К клубам</Link>
+          {club.authenticated ? (
+            club.is_owner ? (
+              <span className="sp-badge">Вы владелец</span>
+            ) : (
+              <button
+                type="button"
+                className={`sp-btn sp-btn--sm ${club.joined ? '' : 'sp-btn--primary'}`}
+                onClick={() => void toggleMembership()}
+                disabled={membershipBusy}
+              >
+                {membershipBusy ? 'Сохраняем…' : club.joined ? 'Выйти из клуба' : club.is_private ? 'Закрытый клуб' : 'Вступить'}
+              </button>
+            )
+          ) : (
+            <Link className="sp-btn sp-btn--primary sp-btn--sm" href={`/auth?next=${encodeURIComponent(`/clubs/${slug}`)}`}>
+              Войти
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {club.is_private && !club.joined ? (
+        <p className="sp-muted" style={{ margin: 0 }}>Закрытый клуб: вступление возможно только по приглашению владельца.</p>
+      ) : null}
+
+      <section className="sp-card">
+        <h2 className="sp-title">Участники ({club.members.length})</h2>
+        {club.members.length === 0 ? (
+          <p className="sp-muted" style={{ margin: 0 }}>Пока никого.</p>
         ) : (
-          <p className="stats__empty">Войдите, чтобы писать в клуб.</p>
-        )}
-        <ul className="feed__list">
-          {posts.map((p) => (
-            <li className="feed__item" key={p.id}>
-              <span className="feed__text">
-                {/* баг 29.09: ник → профиль автора */}
-                {names[p.author_id] && names[p.author_id] !== 'аноним' ? (
-                  <Link href={`/profile/${encodeURIComponent(names[p.author_id])}`}>
-                    <strong>{names[p.author_id]}</strong>
+          <div className="sp-row">
+            {club.members.map((m, idx) => (
+              <span key={`${m.username ?? 'member'}-${idx}`} className="sp-badge">
+                {m.username ? (
+                  <Link href={`/profile/${encodeURIComponent(m.username)}`} style={{ color: 'inherit', textDecoration: 'none' }}>
+                    {m.display_name || m.username}
                   </Link>
                 ) : (
-                  <strong>{names[p.author_id] ?? 'аноним'}</strong>
+                  m.display_name ?? 'Участник'
                 )}
-                : {p.text}
-                <small> · {timeAgo(Date.parse(p.ts))}</small>
+                {m.role === 'owner' ? ' · владелец' : ''}
               </span>
-            </li>
-          ))}
-        </ul>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="sp-stack">
+        <h2 className="sp-title">Обсуждения ({club.posts.length})</h2>
+
+        {canWrite ? (
+          <form className="sp-card" onSubmit={send}>
+            <label className="sp-label">
+              Сообщение в клуб
+              <textarea
+                className="sp-textarea"
+                rows={3}
+                maxLength={1000}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Написать в клуб…"
+                required
+                disabled={sending}
+              />
+            </label>
+            {formError ? <p className="sp-error" role="alert">{formError}</p> : null}
+            <div className="sp-row sp-row--between">
+              <span className="sp-muted">{text.length}/1000</span>
+              <button type="submit" className="sp-btn sp-btn--primary" disabled={sending || !text.trim()}>
+                {sending ? 'Отправляем…' : 'Отправить'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className="sp-muted" style={{ margin: 0 }}>
+            {club.authenticated
+              ? club.is_private
+                ? 'Писать в закрытом клубе могут только участники.'
+                : 'Вступите в клуб, чтобы участвовать в обсуждении.'
+              : 'Войдите в аккаунт и вступите в клуб, чтобы писать в обсуждениях.'}
+          </p>
+        )}
+
+        {error ? <p className="sp-error" role="alert">{error}</p> : null}
+
+        {club.posts.length === 0 ? (
+          <section className="sp-card">
+            <p className="sp-muted" style={{ margin: 0 }}>Сообщений пока нет. Начните обсуждение первым.</p>
+          </section>
+        ) : (
+          <ul className="sp-list">
+            {club.posts.map((p) => {
+              const name = p.author.display_name || p.author.username || 'Участник';
+              const created = p.created_at ? Date.parse(p.created_at) : Number.NaN;
+              return (
+                <li key={p.id} className="sp-card">
+                  <div className="sp-card__head">
+                    <span>
+                      {p.author.username ? (
+                        <Link href={`/profile/${encodeURIComponent(p.author.username)}`} style={{ color: 'var(--text)', fontWeight: 700, textDecoration: 'none' }}>
+                          {name}
+                        </Link>
+                      ) : (
+                        <strong>{name}</strong>
+                      )}
+                      {p.is_own ? <span className="sp-muted"> · это вы</span> : null}
+                    </span>
+                    {Number.isFinite(created) ? <span className="sp-muted">{timeAgo(created)}</span> : null}
+                  </div>
+                  <p className="sp-text">{p.text}</p>
+                  {!p.is_own ? (
+                    <div className="sp-row">
+                      <ReportForm targetType="club_post" targetId={p.id} />
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
     </div>
   );

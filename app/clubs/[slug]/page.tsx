@@ -8,6 +8,7 @@
 import type { Metadata } from 'next';
 import { sectionRobots } from '@/lib/section-index';
 import ClubPageClient from '@/components/pages/ClubPageClient';
+import '../../social-platform.css';
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
