@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
 export const revalidate = 86400;
-import { getTitle, loadTitles, similarTitles } from '@/lib/catalog';
+import { ensureTitleExtras, getTitle, loadTitles, similarTitles } from '@/lib/catalog';
 import { TYPE_LABELS, genreLabel } from '@/lib/labels';
 import { MetaBadges } from '@/components/anime/MetaBadges';
 import { ExpandableText } from '@/components/anime/ExpandableText';
@@ -133,6 +133,9 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
   const { slug } = await params;
   const title = getTitle(slug);
   if (!title || title.hidden) notFound();
+  /* P2, GB-04: в DB-режиме связи франшизы и персонажи лежат в отдельных таблицах
+     (title_relations / title_characters) и дочитываются здесь; в файловом режиме — no-op. */
+  await ensureTitleExtras(title);
   const similar = similarTitles(title);
   /* ТЗ 1.2: число серий — из единого правила. У онгоинга без объявленного итога
      показываем «1134+ серий», у анонса — прочерк, а не выдуманную заглушку. */
