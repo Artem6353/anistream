@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { allTitles, catalogSourceInfo } from '@/lib/catalog';
 import { providersWithAvailability } from '@/lib/providers/registry-meta';
 import { getProvidersConfig } from '@/lib/config/providers.config';
-import { kvEnabled, kvPing } from '@/lib/providers/cache-kv';
+import { kvEnabled, kvKeyPrefix, kvPing } from '@/lib/providers/cache-kv';
 import { bridgeHealth } from '@/lib/providers/bridge';
 import { configDiagnostics } from '@/lib/env-diagnostics';
 import { uptime as osUptime } from 'node:os';
@@ -54,6 +54,8 @@ export async function GET(request: Request) {
     backend: !providerConfig.cache.enabled ? 'disabled' : cacheUsesUpstash ? 'upstash' : 'file',
     // Version 1 declares support for the losslessly compressed z1: episode-cache values.
     episodeCacheFormatVersion: 1,
+    // Пространство ключей Redis (не секрет): в staging — aninova:staging:.
+    keyPrefix: kvKeyPrefix(),
     // null means this deployment uses the filesystem cache (no Redis connection to probe).
     reachable: cacheUsesUpstash ? await kvPing() : null,
   };

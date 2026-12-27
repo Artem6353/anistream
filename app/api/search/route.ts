@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { searchCatalogQuery } from '@/lib/catalog';
+import { catalogSearchV2CacheKey, readThroughJsonCache } from '@/lib/catalog-cache';
 import type { SearchSort } from '@/lib/search';
 
 export const revalidate = 0;
@@ -36,7 +37,15 @@ export async function GET(request: Request) {
   const sort = SORTS.has(sortRaw as SearchSort) ? (sortRaw as SearchSort) : undefined;
 
   const hasCriteria = Boolean(q || genres.length || type || status || year);
-  const result = hasCriteria ? searchCatalogQuery({ q, genres, type, status, year, sort, page, perPage: limit }) : null;
+  /* P5: готовая выдача кэшируется в Redis (TTL 5 мин, ключ catalog:search:v2:<hash>
+     под префиксом пространства). В ключ входят ВСЕ критерии выдачи, чтобы разные
+     фильтры/сортировки/страницы не смешивались. Redis недоступен/не настроен →
+     обычный расчёт (read-through сам делает fallback). */
+  const result = hasCriteria
+    ? await readThroughJsonCache(catalogSearchV2CacheKey({ q, genres, type, status, year, sort, page, limit }), () =>
+        searchCatalogQuery({ q, genres, type, status, year, sort, page, perPage: limit }),
+      )
+    : null;
 
   const items = (result?.items ?? []).map((t) => ({
     slug: t.slug,

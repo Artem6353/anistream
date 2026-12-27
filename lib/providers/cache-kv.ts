@@ -7,10 +7,23 @@
  * providers-resolve-cache.json в компактном виде — 37,9 МБ на 79 426 ключей:
  * один сид оставил бы от порога меньше половины и съел бы треть месячных 500k команд.
  * Поэтому: обязательный TTL на каждую запись и потолок размера значения.
+ *
+ * Пространство ключей (миссия AniNova 3.0: в staging Redis — только aninova:staging:*):
+ * все команды с ключами идут через resolveKeyPrefix()/prefixedKey() из
+ * ./cache-key-prefix.mjs. Дефолт — aninova:staging:; production явно задаёт
+ * UPSTASH_KEY_PREFIX=none (легаси-ключи ep-…, epidx-…) или своё пространство.
  */
+import { prefixedKey, resolveKeyPrefix } from './cache-key-prefix.mjs';
+
 const URL = process.env.UPSTASH_REDIS_REST_URL ?? '';
 const TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN ?? '';
 export const kvEnabled = () => Boolean(URL && TOKEN);
+
+/** Текущий префикс ключей (без секретов; показывается в /api/health для диагностики). */
+export const kvKeyPrefix = (): string => resolveKeyPrefix(process.env);
+
+/** Полное имя ключа в Redis с учётом префикса пространства. */
+export const kvPrefixedKey = (key: string): string => prefixedKey(key, kvKeyPrefix());
 
 /** Потолок размера одного значения: озвучки тайтла в среднем занимают ~500 Б,
  *  64 КБ — это уже аномалия (сотни источников у одной серии). */
@@ -40,7 +53,7 @@ async function cmd(body: unknown[], timeoutMs?: number): Promise<unknown> {
 
 /** A failed GET throws so callers can distinguish a missing key from a broken connection. */
 export async function kvGet(key: string): Promise<string | null> {
-  const value = await cmd(['GET', key]);
+  const value = await cmd(['GET', kvPrefixedKey(key)]);
   return typeof value === 'string' ? value : value == null ? null : String(value);
 }
 
@@ -50,7 +63,7 @@ export async function kvGet(key: string): Promise<string | null> {
  */
 export async function kvMget(keys: string[]): Promise<(string | null)[]> {
   if (!keys.length) return [];
-  const value = await cmd(['MGET', ...keys]);
+  const value = await cmd(['MGET', ...keys.map(kvPrefixedKey)]);
   if (!Array.isArray(value) || value.length !== keys.length) {
     throw new Error('Upstash MGET returned an unexpected result shape.');
   }
@@ -64,13 +77,13 @@ export async function kvSet(key: string, value: string, ttlSeconds = DEFAULT_TTL
   const bytes = Buffer.byteLength(value, 'utf8');
   if (bytes > MAX_VALUE_BYTES) return; // защита от переполнения: аномально большое значение не кэшируем
   try {
-    await cmd(['SET', key, value, 'EX', ttl]);
+    await cmd(['SET', kvPrefixedKey(key), value, 'EX', ttl]);
   } catch {}
 }
 
 export async function kvDel(key: string): Promise<void> {
   try {
-    await cmd(['DEL', key]);
+    await cmd(['DEL', kvPrefixedKey(key)]);
   } catch {}
 }
 

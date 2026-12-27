@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   getProvidersConfig: vi.fn(),
   kvEnabled: vi.fn(),
   kvPing: vi.fn(),
+  kvKeyPrefix: vi.fn(),
   bridgeHealth: vi.fn(),
 }));
 
@@ -26,6 +27,7 @@ vi.mock('@/lib/config/providers.config', () => ({
 vi.mock('@/lib/providers/cache-kv', () => ({
   kvEnabled: mocks.kvEnabled,
   kvPing: mocks.kvPing,
+  kvKeyPrefix: mocks.kvKeyPrefix,
 }));
 
 vi.mock('@/lib/providers/bridge', () => ({
@@ -53,6 +55,7 @@ describe('provider configuration in health endpoint', () => {
     });
     mocks.kvEnabled.mockReturnValue(false);
     mocks.kvPing.mockResolvedValue(true);
+    mocks.kvKeyPrefix.mockReturnValue('aninova:staging:');
     mocks.bridgeHealth.mockResolvedValue({ ok: true });
   });
 
@@ -68,6 +71,7 @@ describe('provider configuration in health endpoint', () => {
       writesEnabled: true,
       backend: 'file',
       episodeCacheFormatVersion: 1,
+      keyPrefix: 'aninova:staging:',
       reachable: null,
     });
     expect(body.configuredProviders).toEqual([
@@ -98,6 +102,7 @@ describe('provider configuration in health endpoint', () => {
       writesEnabled: true,
       backend: 'upstash',
       episodeCacheFormatVersion: 1,
+      keyPrefix: 'aninova:staging:',
       reachable: true,
     });
     expect(JSON.stringify(body.providerCache)).not.toContain('token');
@@ -121,6 +126,7 @@ describe('provider configuration in health endpoint', () => {
       writesEnabled: false,
       backend: 'disabled',
       episodeCacheFormatVersion: 1,
+      keyPrefix: 'aninova:staging:',
       reachable: null,
     });
   });
@@ -159,6 +165,7 @@ describe('provider configuration in health endpoint', () => {
       writesEnabled: true,
       backend: 'upstash',
       episodeCacheFormatVersion: 1,
+      keyPrefix: 'aninova:staging:',
       reachable: false,
     });
   });
