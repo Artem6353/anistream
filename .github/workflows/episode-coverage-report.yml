@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       # В PR/пуше отчёт строится из Supabase (feat/db-cache): файлового кэша в git нет.
       # Без секретов (форк) скрипт упадёт с понятным сообщением — это ожидаемо.
       - name: Build coverage report (read-only)

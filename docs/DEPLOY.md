@@ -65,7 +65,7 @@ git push -u origin main   # репозиторий заранее создайт
 ## Вариант C — Oracle Cloud Always Free, $0 навсегда (VPS 4 ядра ARM / 24 ГБ)
 
 Полноценный бесплатный VPS: node + оба bridge + персистентный файловый кэш + своя БД при желании.
-Ubuntu 22.04 → nvm + Node 20+ → clone репозитория → `npm ci && npm run build && npm run start`
+Ubuntu 22.04 → nvm + Node 24+ → clone репозитория → `npm ci && npm run build && npm run start`
 (pm2/systemd), bridge через systemd-юниты, снаружи — Cloudflare Tunnel или белый IP Oracle.
 Это лучший бесплатный «взрослый» вариант: ничего не засыпает, всё живое.
 
