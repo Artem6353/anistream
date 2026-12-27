@@ -137,6 +137,12 @@ export function SiteHeader() {
             {/* откат 30.09: достижения — геймификация зарегистрированных;
                 закладки и настройки доступны и гостям (локальные данные). */}
             {logged && (
+              <Link className="icon-btn header__icon" href="/notifications" aria-label="Уведомления" title="Уведомления">
+                🔔
+                <span className="sr-only">Уведомления</span>
+              </Link>
+            )}
+            {logged && (
               <Link className="icon-btn header__icon" href="/profile/achievements" aria-label="Достижения" title="Достижения">
                 🏆
                 <span className="sr-only">Достижения</span>
