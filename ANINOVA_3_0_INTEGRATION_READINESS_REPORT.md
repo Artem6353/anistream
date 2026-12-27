@@ -235,6 +235,7 @@ Renames: нет (все 4 версии — новые файлы с фиксир
 - Hardening: отзыв anon table-grants (notifications, push_subscriptions, user_notification_settings); ревизия политики public_profiles; аудит 21 ESLint warning (14 comics-тестов, 4 no-explicit-any в user-platform-c-legacy-migration.test.ts, 1 HostedImagesReader.tsx, 2 baseline opengraph-image).
 - 6 pending RLS-тестов (tests/rls-contracts.test.ts) требуют локального стека Supabase; известный флейк tests/cache-concurrency.test.ts.
 - Актуализировать устаревшие эталоны restore-validation.sql (13, 53, 54, 60, 64, 65) под текущий staging.
+- Dependabot: на default-ветке репозитория есть 1 moderate advisory (github.com/Artem6353/anistream/security/dependabot/24) — разобрать до/после merge интеграции.
 - После merge: production deploy по регламенту владельца, smoke на production, мониторинг ошибок/уведомлений, план отката (бэкап + reverse-миграции не создавались).
 
 ---
