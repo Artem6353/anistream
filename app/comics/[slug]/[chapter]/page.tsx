@@ -2,20 +2,30 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ChapterActions } from '@/components/comics/ChapterActions';
+import { HostedImagesReader } from '@/components/comics/HostedImagesReader';
+import { HostedTextReader } from '@/components/comics/HostedTextReader';
 import { IconChevronLeft, IconChevronRight } from '@/components/ui/icons';
-import { getComicChapter, getComicEmbedOrigins } from '@/lib/comics/data';
+import {
+  getComicChapter,
+  getComicChapterPages,
+  getComicChapterText,
+  getComicEmbedOrigins,
+} from '@/lib/comics/data';
 import { isAllowedEmbedUrl } from '@/lib/comics/embed';
 import { isValidComicSlug, isUuid } from '@/lib/comics/query';
-import { comicChapterLabel } from '@/lib/comics/labels';
+import { comicChapterContentLabel, comicChapterLabel, comicVolumeLabel } from '@/lib/comics/labels';
 import type { ComicChapter } from '@/lib/comics/types';
 
 /**
- * Страница чтения главы (P4): /comics/<slug работы>/<UUID главы>.
+ * Страница чтения главы: /comics/<slug работы>/<UUID главы>.
  *
  *   external_link   — кнопка перехода на сайт источника (новая вкладка);
  *   permitted_embed — iframe ТОЛЬКО если origin источника в COMICS_EMBED_FRAME_ORIGINS
  *                     (тот же список попадает в CSP frame-src), иначе панель со ссылкой;
- *   иной режим/нет ссылки — честное сообщение, что источник чтения недоступен.
+ *   licensed_hosted — чтение на сайте (GB-16): постраничные изображения
+ *                     (comic_public_chapter_pages → /api/comics/pages/<id>) или
+ *                     текст главы/новеллы (comic_public_chapter_texts) с прогрессом;
+ *   иной режим/нет контента — честное сообщение, что чтение недоступно.
  */
 export const dynamic = 'force-dynamic';
 
@@ -75,16 +85,24 @@ export default async function ComicChapterPage({ params }: Props) {
   const origins = getComicEmbedOrigins();
   const isEmbed = ch.reading_mode === 'permitted_embed';
   const isExternal = ch.reading_mode === 'external_link';
+  const isHosted = ch.reading_mode === 'licensed_hosted';
   const embedAllowed = isEmbed && !!ch.reading_url && isAllowedEmbedUrl(ch.reading_url, origins);
   const label = chapterLabel(ch);
   const sourceName = ch.source_name?.trim() || null;
 
-  const volume = ch.volume_text?.trim() || (typeof ch.volume_number === 'number' ? `Том ${ch.volume_number}` : '');
-  const metaParts = [
-    volume,
-    typeof ch.page_count === 'number' && ch.page_count > 0 ? `${ch.page_count} стр.` : '',
-    ch.language ? ch.language.toUpperCase() : '',
-  ].filter(Boolean);
+  /* Hosted-глава: контент читается только из публичных представлений без storage_path. */
+  const hostedType = isHosted ? ch.content_type : null;
+  const hostedPages = hostedType === 'images' ? await getComicChapterPages(ch.id) : [];
+  const hostedText = hostedType === 'text' ? await getComicChapterText(ch.id) : null;
+  const hostedReady = (hostedType === 'images' && hostedPages.length > 0) || (hostedType === 'text' && !!hostedText);
+
+  const volume = ch.volume_text?.trim() || (typeof ch.volume_number === 'number' ? comicVolumeLabel(ch.volume_number) : '');
+  const contentLabel =
+    hostedType === 'images' && hostedPages.length > 0 ? `${hostedPages.length} стр.` : comicChapterContentLabel(ch);
+  const metaParts = [volume, contentLabel, ch.language ? ch.language.toUpperCase() : ''].filter(Boolean);
+
+  const nextHref = view.next ? `/comics/${work.slug}/${view.next.id}` : null;
+  const nextLabel = view.next ? chapterLabel(view.next) : null;
 
   const attribution = ch.attribution_text?.trim() || (sourceName ? `Источник: ${sourceName}.` : '');
 
@@ -112,6 +130,36 @@ export default async function ComicChapterPage({ params }: Props) {
         </h1>
         {metaParts.length ? <p className="comic-reader-head__meta">{metaParts.join(' · ')}</p> : null}
       </header>
+
+      {hostedType === 'images' && hostedPages.length > 0 ? (
+        <HostedImagesReader
+          chapterId={ch.id}
+          slug={work.slug}
+          chapterLabel={label}
+          pages={hostedPages}
+          nextHref={nextHref}
+          nextLabel={nextLabel}
+        />
+      ) : null}
+
+      {hostedType === 'text' && hostedText ? (
+        <HostedTextReader
+          chapterId={ch.id}
+          slug={work.slug}
+          text={hostedText}
+          nextHref={nextHref}
+          nextLabel={nextLabel}
+        />
+      ) : null}
+
+      {isHosted && !hostedReady ? (
+        <div className="comic-reader__frame" data-testid="comic-reader-unavailable">
+          <div className="comic-reader__fallback">
+            <h2>Материалы главы пока недоступны</h2>
+            <p>Страницы или текст этой главы не загрузились. Загляните позже.</p>
+          </div>
+        </div>
+      ) : null}
 
       {embedAllowed && ch.reading_url ? (
         <div className="comic-reader__frame" data-testid="comic-embed-frame">
@@ -147,7 +195,7 @@ export default async function ComicChapterPage({ params }: Props) {
         </div>
       ) : null}
 
-      {!isEmbed && !isExternal ? (
+      {!isEmbed && !isExternal && !isHosted ? (
         <div className="comic-reader__frame" data-testid="comic-reader-unavailable">
           <div className="comic-reader__fallback">
             <h2>Источник чтения пока недоступен</h2>

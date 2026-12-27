@@ -4,11 +4,22 @@
  * Приложение читает ТОЛЬКО эти представления через anon REST (read-only).
  */
 
-export type ComicKind = 'manga' | 'manhwa' | 'manhua' | 'webtoon' | 'comic' | 'one_shot';
+export type ComicKind =
+  | 'manga'
+  | 'manhwa'
+  | 'manhua'
+  | 'webtoon'
+  | 'comic'
+  | 'one_shot'
+  | 'novel'
+  | 'light_novel'
+  | 'web_novel';
 export type ComicPublishingStatus = 'ongoing' | 'completed' | 'hiatus' | 'cancelled' | 'unknown';
 export type ComicCatalogRole = 'source' | 'comic-by-anime' | 'related';
 export type ComicChapterKind = 'regular' | 'bonus' | 'special' | 'extra' | 'one_shot';
-export type ComicReadingMode = 'external_link' | 'permitted_embed';
+export type ComicReadingMode = 'external_link' | 'permitted_embed' | 'licensed_hosted';
+/** Что именно показывает hosted-глава: изображения (страницы) или текст. */
+export type ComicChapterContentType = 'images' | 'text';
 export type ComicCreditRole = 'author' | 'writer' | 'artist' | 'illustrator' | 'original_creator';
 export type ComicRelationType =
   | 'ADAPTED_FROM'
@@ -65,7 +76,53 @@ export interface ComicChapter {
   reading_mode: string;
   /** https-ссылка источника (source_url для external_link, embed_url для permitted_embed). */
   reading_url: string | null;
+  /** Тип контента hosted-главы; null для внешних режимов и при неожиданном значении. */
+  content_type: ComicChapterContentType | null;
+  /** Число слов текстовой hosted-главы; для изображений и внешних режимов — null. */
+  word_count: number | null;
 }
+
+/** Том работы (comic_public_volumes). */
+export interface ComicVolume {
+  id: string;
+  work_id: string;
+  volume_number: number;
+  title_ru: string | null;
+  description_ru: string | null;
+  published_at: string | null;
+}
+
+/** Страница hosted-главы (comic_public_chapter_pages): без storage_path. */
+export interface ComicChapterPage {
+  id: string;
+  chapter_id: string;
+  page_number: number;
+  width: number;
+  height: number;
+  format: string;
+  byte_size: number;
+  checksum_sha256: string;
+}
+
+/** Текст hosted-главы/новеллы (comic_public_chapter_texts), только ru. */
+export interface ComicChapterText {
+  chapter_id: string;
+  work_id: string;
+  language: string;
+  format: 'markdown' | 'plain';
+  content: string;
+  char_count: number;
+  word_count: number;
+  updated_at: string | null;
+}
+
+/** Блок текста главы для безопасного рендера без HTML. */
+export type ComicTextBlock =
+  | { type: 'heading'; level: number; text: string }
+  | { type: 'paragraph'; text: string }
+  | { type: 'quote'; text: string }
+  | { type: 'list'; ordered: boolean; items: string[] }
+  | { type: 'divider' };
 
 export interface ComicAlias {
   work_id: string;
@@ -129,6 +186,7 @@ export interface ComicDetail {
   available: boolean;
   work: ComicCatalogItem | null;
   chapters: ComicChapter[];
+  volumes: ComicVolume[];
   aliases: ComicAlias[];
   credits: ComicCredit[];
   relations: ComicRelation[];

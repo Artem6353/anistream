@@ -311,6 +311,14 @@ function sanitizedSql(sql: string): { code: string; literalTexts: string[]; stat
   return { code, literalTexts, statements: splitStatements(code) };
 }
 
+/** Executable text of every dollar-quoted block (DO/function bodies), comments stripped. */
+function dollarBlockCode(sql: string): string[] {
+  const blocks: string[] = [];
+  const re = /\$([A-Za-z_][A-Za-z0-9_]*)?\$([\s\S]*?)\$\1\$/g;
+  for (const match of sql.matchAll(re)) blocks.push(stripSqlComments(match[2]));
+  return blocks;
+}
+
 function migrationFiles(): string[] {
   return readdirSync(MIGRATIONS_DIR)
     .filter((name) => name.endsWith('.sql'))
@@ -421,8 +429,23 @@ describe('Stage 3 forward migration 20261225000000', () => {
     .map((statement) => parseAclStatement(statement))
     .filter((statement): statement is AclStatement => statement !== null);
 
-  it('exists, is the last migration and does not install an event trigger', () => {
-    expect(migrationFiles().at(-1)).toBe(NEW_MIGRATION);
+  it('exists, is the last migration that touches the nine pinned views and installs no event trigger', () => {
+    expect(migrationFiles()).toContain(NEW_MIGRATION);
+
+    /* Later migrations (GB-16 reader rev2 onward) are additive: they must never
+       create/alter/drop any of the nine pinned views or reference them in dynamic SQL.
+       Their bodies are frozen at the Stage 3 reference hashes above. */
+    const pinnedViewRe = new RegExp(`\\b(?:${PUBLIC_VIEWS.join('|')})\\b`);
+    const later = migrationFiles().filter((name) => name > NEW_MIGRATION);
+    for (const name of later) {
+      const nextSql = readFileSync(join(MIGRATIONS_DIR, name), 'utf8');
+      const next = sanitizedSql(nextSql);
+      expect(pinnedViewRe.test(next.code), `${name} must not touch the nine pinned views`).toBe(false);
+      for (const block of dollarBlockCode(nextSql)) {
+        expect(pinnedViewRe.test(block), `${name} must not touch the nine pinned views dynamically`).toBe(false);
+      }
+    }
+
     expect(parsed.code).not.toMatch(/\bcreate\s+event\s+trigger\b/i);
     expect(parsed.code).not.toMatch(/\bdrop\s+event\s+trigger\b/i);
   });
@@ -511,5 +534,213 @@ describe('Stage 3 forward migration 20261225000000', () => {
     expect(sql).toMatch(/pg_has_role\(current_user,\s*'anon',\s*'MEMBER'\)/);
     expect(sql).toMatch(/set role anon/i);
     expect(sql).toMatch(/insufficient_privilege/);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* GB-16 / Comics Reader rev2: additive migration with new owner-rights views */
+/* -------------------------------------------------------------------------- */
+
+const GB16_MIGRATION = '20261227000000_comics_reader_rev2_pages_texts_novels.sql';
+
+const HOSTED_VIEWS = [
+  'comic_public_hosted_chapters',
+  'comic_public_chapter_pages',
+  'comic_public_chapter_texts',
+  'comic_public_volumes',
+] as const;
+
+const READER_TABLES = ['comic_chapter_pages', 'comic_chapter_texts', 'comic_volumes'] as const;
+
+function tableObjectRe(table: string): RegExp {
+  return new RegExp(`(?:^|[,\\s])(?:only\\s+)?(?:public\\.)?${table}\\b`, 'i');
+}
+
+function hasClientGrant(acl: AclStatement[], table: string): boolean {
+  const re = tableObjectRe(table);
+  return acl.some(
+    (statement) =>
+      statement.kind === 'grant' &&
+      re.test(statement.objects) &&
+      granteeRoles(statement.grantees).some(
+        (role) => role === 'anon' || role === 'authenticated' || role === 'public',
+      ),
+  );
+}
+
+describe('GB-16 reader rev2 migration 20261227000000', () => {
+  const sql = readFileSync(join(MIGRATIONS_DIR, GB16_MIGRATION), 'utf8');
+  const parsed = sanitizedSql(sql);
+  const acl = parsed.statements
+    .map((statement) => parseAclStatement(statement))
+    .filter((statement): statement is AclStatement => statement !== null);
+
+  function rawViewBody(view: string): string {
+    const match = new RegExp(
+      `create\\s+or\\s+replace\\s+view\\s+public\\.${view}\\s+with\\s*\\([^)]*\\)\\s+as\\b([\\s\\S]*?);`,
+      'i',
+    ).exec(sql);
+    expect(match, `${view}: create or replace view body`).not.toBeNull();
+    return match?.[1] ?? '';
+  }
+
+  it('exists, is additive and never mentions the nine pinned views', () => {
+    expect(migrationFiles()).toContain(GB16_MIGRATION);
+    const pinnedViewRe = new RegExp(`\\b(?:${PUBLIC_VIEWS.join('|')})\\b`);
+    expect(pinnedViewRe.test(parsed.code)).toBe(false);
+    for (const block of dollarBlockCode(sql)) {
+      expect(pinnedViewRe.test(block), 'dynamic reference to a pinned view').toBe(false);
+    }
+  });
+
+  it('creates the four hosted-reading views with security_barrier=true and security_invoker=false', () => {
+    for (const view of HOSTED_VIEWS) {
+      const statement = parsed.statements.find((item) =>
+        new RegExp(`^create\\s+or\\s+replace\\s+view\\s+public\\.${view}\\s+with\\s*\\(`, 'i').test(item),
+      );
+      expect(statement, `${view}: create or replace view ... with (...)`).toBeDefined();
+      const options = /^[^(]*\(([^)]*)\)\s*as\b/i.exec(statement ?? '')?.[1] ?? '';
+      expect(options, view).toMatch(/\bsecurity_barrier\s*=\s*true\b/i);
+      expect(options, view).toMatch(/\bsecurity_invoker\s*=\s*(?:false|off)\b/i);
+
+      /* storage_path must never leak through a public view. */
+      expect(rawViewBody(view), `${view}: storage_path leaked`).not.toMatch(/\bstorage_path\b/);
+    }
+  });
+
+  it('keeps the new views read-only: revoke ALL from PUBLIC and clients, grant SELECT only', () => {
+    for (const view of HOSTED_VIEWS) {
+      const re = new RegExp(`\\bpublic\\.${view}\\b`);
+      const revokeAll = acl.find(
+        (statement) =>
+          statement.kind === 'revoke' &&
+          statement.privileges === 'all' &&
+          re.test(statement.objects) &&
+          ['public', 'anon', 'authenticated'].every((role) => granteeRoles(statement.grantees).includes(role)),
+      );
+      const grantClients = acl.find(
+        (statement) =>
+          statement.kind === 'grant' &&
+          statement.privileges === 'select' &&
+          re.test(statement.objects) &&
+          granteeRoles(statement.grantees).includes('anon') &&
+          granteeRoles(statement.grantees).includes('authenticated'),
+      );
+      const grantService = acl.find(
+        (statement) =>
+          statement.kind === 'grant' &&
+          statement.privileges === 'select' &&
+          re.test(statement.objects) &&
+          granteeRoles(statement.grantees).includes('service_role'),
+      );
+      expect(revokeAll, `${view}: revoke all from public, anon, authenticated`).toBeDefined();
+      expect(grantClients, `${view}: grant select to anon, authenticated`).toBeDefined();
+      expect(grantService, `${view}: grant select to service_role`).toBeDefined();
+    }
+
+    for (const statement of acl) {
+      if (statement.kind !== 'revoke') continue;
+      expect(granteeRoles(statement.grantees), `${statement.objects} revoke`).not.toContain(
+        'service_role',
+      );
+    }
+  });
+
+  it('closes the new base tables to client roles and grants DML only to service_role', () => {
+    for (const table of READER_TABLES) {
+      const re = tableObjectRe(table);
+      expect(hasClientGrant(acl, table), `${table}: direct client grant`).toBe(false);
+      const revokeAll = acl.find(
+        (statement) =>
+          statement.kind === 'revoke' &&
+          statement.privileges === 'all' &&
+          re.test(statement.objects) &&
+          ['public', 'anon', 'authenticated'].every((role) => granteeRoles(statement.grantees).includes(role)),
+      );
+      const grantService = acl.find(
+        (statement) =>
+          statement.kind === 'grant' &&
+          re.test(statement.objects) &&
+          granteeRoles(statement.grantees).includes('service_role') &&
+          /select/.test(statement.privileges),
+      );
+      expect(revokeAll, `${table}: revoke all from public, anon, authenticated`).toBeDefined();
+      expect(grantService, `${table}: grant DML to service_role`).toBeDefined();
+    }
+  });
+
+  it('adds a private comic-pages bucket limited to image mime types', () => {
+    expect(sql).toMatch(/'comic-pages',\s*'comic-pages',\s*false\s*,\s*20971520\s*,/);
+    expect(sql).toMatch(
+      /allowed_mime_types[\s\S]*?image\/webp[\s\S]*?image\/avif[\s\S]*?image\/jpeg[\s\S]*?image\/png/,
+    );
+  });
+
+  it('extends comic_works.kind with novel kinds and keeps text chapters language-locked to ru', () => {
+    expect(sql).toMatch(/comic_works_kind_check/);
+    for (const kind of ['novel', 'light_novel', 'web_novel']) {
+      expect(sql).toContain(`'${kind}'`);
+    }
+    expect(sql).toMatch(/constraint comic_chapter_texts_language_check check \(language = 'ru'\)/);
+    expect(sql).toMatch(/constraint comic_chapter_texts_chapter_key unique \(chapter_id\)/);
+    expect(sql).toMatch(/constraint comic_chapter_texts_content_len check \(char_length\(btrim\(content\)\) between 1 and 2000000\)/);
+
+    /* Text chapters and image pages are separate tables: novels never reuse pages. */
+    expect(sql).toMatch(/create table if not exists public\.comic_chapter_pages \(/);
+    expect(sql).toMatch(/create table if not exists public\.comic_chapter_texts \(/);
+    expect(sql).toMatch(/constraint comic_chapter_pages_page_number_check check \(page_number between 1 and 5000\)/);
+    expect(sql).toMatch(/constraint comic_chapter_pages_unique_number unique \(chapter_id, page_number\)/);
+    expect(sql).toMatch(/constraint comic_volumes_work_number_key unique \(work_id, volume_number\)/);
+  });
+
+  it('gates every hosted view on the same work/chapter/source/terms/hosting-right conditions', () => {
+    for (const view of HOSTED_VIEWS) {
+      const body = rawViewBody(view);
+      expect(body, view).toMatch(/publication_status = 'approved'/);
+      expect(body, view).toMatch(/title_ru_status in \('source_verified', 'editorially_verified'\)/);
+      expect(body, view).toMatch(/is_adult = false/);
+      expect(body, view).toMatch(/content_rating_status = 'verified_non_adult'/);
+      expect(body, view).toMatch(/metadata_review_status = 'approved'/);
+      expect(body, view).toMatch(/r\.permission = 'metadata'/);
+      expect(body, view).toMatch(/r\.reading_source_id is null/);
+      expect(body, view).toMatch(/r\.evidence_ref is not null/);
+      expect(body, view).toMatch(/r\.reviewed_by is not null/);
+      expect(body, view).toMatch(/r\.reviewed_at is not null/);
+
+      if (view === 'comic_public_volumes') continue;
+
+      expect(body, view).toMatch(/c\.availability = 'public'/);
+      expect(body, view).toMatch(/c\.language = 'ru'/);
+      expect(body, view).toMatch(/c\.published_at is null or c\.published_at <= current_date/);
+      expect(body, view).toMatch(/s\.is_active/);
+      expect(body, view).toMatch(/s\.language = 'ru'/);
+      expect(body, view).toMatch(/s\.terms_review_status = 'approved'/);
+      expect(body, view).toMatch(/s\.terms_url is not null/);
+      expect(body, view).toMatch(/s\.terms_checked_at is not null/);
+      expect(body, view).toMatch(/s\.terms_reviewed_by is not null/);
+      expect(body, view).toMatch(/s\.reading_mode = 'licensed_hosted'/);
+      expect(body, view).toMatch(/r\.permission = 'hosting'/);
+      expect(body, view).toMatch(/r\.reading_source_id = s\.id/);
+      expect(body, view).toMatch(/r\.status = 'approved'/);
+      expect(body, view).toMatch(/r\.valid_from is null or r\.valid_from <= current_date/);
+      expect(body, view).toMatch(/r\.valid_until is null or r\.valid_until >= current_date/);
+    }
+
+    /* Text content must be Russian and non-empty; image chapters need page rows. */
+    const texts = rawViewBody('comic_public_chapter_texts');
+    expect(texts).toMatch(/t\.language = 'ru'/);
+    expect(texts).toMatch(/char_length\(btrim\(t\.content\)\) > 0/);
+
+    const pages = rawViewBody('comic_public_chapter_pages');
+    expect(pages).not.toMatch(/comic_chapter_texts/);
+
+    /* Hosted chapter listing takes foreign_link chapters from comic_public_chapters only:
+       it never resurrects the old c.page_count > 0 gate (text chapters have zero pages). */
+    const hosted = rawViewBody('comic_public_hosted_chapters');
+    expect(hosted).not.toMatch(/c\.page_count/);
+    expect(hosted).toMatch(/'licensed_hosted'::text as reading_mode/);
+    expect(hosted).toMatch(/null::text as reading_url/);
+    expect(hosted).toMatch(/as content_type/);
+    expect(hosted).toMatch(/as word_count/);
   });
 });

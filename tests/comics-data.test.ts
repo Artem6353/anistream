@@ -2,13 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMICS_CACHE_CONTROL,
   getComicChapter,
+  getComicChapterPages,
+  getComicChapterText,
   getComicDetail,
   getComicEmbedOrigins,
   getComicsFacets,
   listComics,
   normalizeComicCatalogItem,
   normalizeComicChapter,
+  normalizeComicChapterPage,
+  normalizeComicChapterText,
   normalizeComicProgress,
+  normalizeComicVolume,
   normalizeComicWork,
   sortComicKinds,
 } from '@/lib/comics/data';
@@ -26,6 +31,11 @@ const WORK_ID = '11111111-1111-4111-8111-111111111111';
 const CH1 = '22222222-2222-4222-8222-222222222222';
 const CH2 = '33333333-3333-4333-8333-333333333333';
 const CH3 = '44444444-4444-4444-8444-444444444444';
+const CH_TEXT = '66666666-6666-4666-8666-666666666666';
+const CH_IMG = '77777777-7777-4777-8777-777777777777';
+const PAGE1 = '88888888-8888-4888-8888-888888888881';
+const PAGE2 = '88888888-8888-4888-8888-888888888882';
+const SHA = 'a'.repeat(64);
 
 const WORK_ROW = {
   id: WORK_ID,
@@ -128,6 +138,8 @@ function defaultRoutes(overrides: Record<string, Handler> = {}): Record<string, 
   return {
     comic_public_catalog: () => json([WORK_ROW], { 'content-range': '0-0/1' }),
     comic_public_chapters: () => json(CHAPTER_ROWS),
+    comic_public_hosted_chapters: () => json([]),
+    comic_public_volumes: () => json([]),
     comic_public_aliases: () => json([{ work_id: WORK_ID, alias: 'Frieren', alias_type: 'alternative_title' }]),
     comic_public_credits: () => json([{ work_id: WORK_ID, name: 'Канэхито Ямада', role: 'author', billing_order: 1 }]),
     comic_public_relations: () => json([]),
@@ -314,7 +326,16 @@ describe('comics/data: getComicDetail', () => {
   it('невалидный slug — без сети, available:true/work:null (маршрут отдаст 404)', async () => {
     const fetchFn = mockFetch(defaultRoutes());
     const detail = await getComicDetail('BAD SLUG');
-    expect(detail).toEqual({ available: true, work: null, chapters: [], aliases: [], credits: [], relations: [], adaptations: [] });
+    expect(detail).toEqual({
+      available: true,
+      work: null,
+      chapters: [],
+      volumes: [],
+      aliases: [],
+      credits: [],
+      relations: [],
+      adaptations: [],
+    });
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
@@ -423,5 +444,291 @@ describe('comics/data: фасеты и embed-origins', () => {
     expect(getComicEmbedOrigins()).toEqual([]);
     vi.stubEnv('COMICS_EMBED_FRAME_ORIGINS', 'https://reader.example.com/x, http://insecure.example.com https://cdn.example.org');
     expect(getComicEmbedOrigins()).toEqual(['https://reader.example.com', 'https://cdn.example.org']);
+  });
+});
+
+describe('comics/data: GB-16 нормализаторы hosted-модели', () => {
+  const baseRow = { id: CH_IMG, work_id: WORK_ID, chapter_number: 3, chapter_number_text: '3', chapter_kind: 'regular', language: 'ru' };
+
+  it('normalizeComicChapter: licensed_hosted + content_type, без reading_url; внешние режимы не получают content_type', () => {
+    const img = normalizeComicChapter({
+      ...baseRow,
+      reading_mode: 'licensed_hosted',
+      content_type: 'images',
+      reading_url: 'https://should-be-ignored.example.com/x',
+      volume_number: '2.50',
+      page_count: 18,
+    });
+    expect(img).toMatchObject({
+      reading_mode: 'licensed_hosted',
+      content_type: 'images',
+      reading_url: null,
+      word_count: null,
+      volume_number: 2.5,
+    });
+
+    const text = normalizeComicChapter({
+      ...baseRow,
+      id: CH_TEXT,
+      reading_mode: 'licensed_hosted',
+      content_type: 'text',
+      reading_url: 'https://should-be-ignored.example.com/y',
+      word_count: '1234',
+      page_count: 0,
+    });
+    expect(text).toMatchObject({ content_type: 'text', reading_url: null, word_count: 1234 });
+
+    /* Неизвестный content_type у hosted → null (fail-closed). */
+    expect(normalizeComicChapter({ ...baseRow, reading_mode: 'licensed_hosted', content_type: 'video' })).toMatchObject({
+      reading_mode: 'licensed_hosted',
+      content_type: null,
+      word_count: null,
+    });
+    /* Внешний режим игнорирует content_type/word_count. */
+    expect(
+      normalizeComicChapter({
+        ...baseRow,
+        reading_mode: 'external_link',
+        reading_url: 'https://ok.example.com/3',
+        content_type: 'text',
+        word_count: 50,
+      }),
+    ).toMatchObject({ reading_mode: 'external_link', reading_url: 'https://ok.example.com/3', content_type: null, word_count: null });
+  });
+
+  it('normalizeComicVolume: номер > 0, строковый numeric(6,2) приводится к числу', () => {
+    expect(normalizeComicVolume({ id: 'v1', work_id: WORK_ID, volume_number: '1.50', title_ru: 'Том 1', description_ru: null, published_at: null })).toEqual({
+      id: 'v1',
+      work_id: WORK_ID,
+      volume_number: 1.5,
+      title_ru: 'Том 1',
+      description_ru: null,
+      published_at: null,
+    });
+    expect(normalizeComicVolume({ id: 'v1', work_id: WORK_ID, volume_number: 0 })).toBeNull();
+    expect(normalizeComicVolume({ id: 'v1', work_id: WORK_ID, volume_number: -2 })).toBeNull();
+    expect(normalizeComicVolume({ id: 'v1', work_id: WORK_ID })).toBeNull();
+    expect(normalizeComicVolume({ id: 'v1' })).toBeNull();
+    expect(normalizeComicVolume(null)).toBeNull();
+  });
+
+  it('normalizeComicChapterPage: валидирует формат, размеры, checksum и номер страницы', () => {
+    const row = {
+      id: PAGE1,
+      chapter_id: CH_IMG,
+      page_number: 1,
+      width: 900,
+      height: 1300,
+      format: 'webp',
+      byte_size: 123456,
+      checksum_sha256: SHA,
+      storage_path: 'comics/secret/1.webp',
+    };
+    const page = normalizeComicChapterPage(row);
+    expect(page).toEqual({
+      id: PAGE1,
+      chapter_id: CH_IMG,
+      page_number: 1,
+      width: 900,
+      height: 1300,
+      format: 'webp',
+      byte_size: 123456,
+      checksum_sha256: SHA,
+    });
+    /* storage_path не попадает в нормализованную модель. */
+    expect(page && 'storage_path' in page).toBe(false);
+    expect(normalizeComicChapterPage({ ...row, format: 'gif' })).toBeNull();
+    expect(normalizeComicChapterPage({ ...row, checksum_sha256: 'abc' })).toBeNull();
+    expect(normalizeComicChapterPage({ ...row, width: 0 })).toBeNull();
+    expect(normalizeComicChapterPage({ ...row, page_number: 0 })).toBeNull();
+    expect(normalizeComicChapterPage({ ...row, byte_size: -1 })).toBeNull();
+  });
+
+  it('normalizeComicChapterText: только ru, непустой текст, markdown/plain, word_count по словам', () => {
+    const row = {
+      chapter_id: CH_TEXT,
+      work_id: WORK_ID,
+      language: 'ru',
+      format: 'markdown',
+      content: '  Первый абзац.\n\nВторой абзац.  ',
+      char_count: 30,
+      word_count: null,
+      updated_at: '2026-12-27T00:00:00Z',
+    };
+    expect(normalizeComicChapterText(row)).toEqual({
+      chapter_id: CH_TEXT,
+      work_id: WORK_ID,
+      language: 'ru',
+      format: 'markdown',
+      content: '  Первый абзац.\n\nВторой абзац.  ',
+      char_count: 30,
+      word_count: 4,
+      updated_at: '2026-12-27T00:00:00Z',
+    });
+    expect(normalizeComicChapterText({ ...row, language: 'en' })).toBeNull();
+    expect(normalizeComicChapterText({ ...row, content: '   ' })).toBeNull();
+    expect(normalizeComicChapterText({ ...row, format: 'html' })).toBeNull();
+    expect(normalizeComicChapterText({ ...row, chapter_id: '' })).toBeNull();
+    expect(normalizeComicChapterText(null)).toBeNull();
+  });
+});
+
+describe('comics/data: GB-16 hosted-главы, тома, страницы и текст', () => {
+  const HOSTED_TEXT_ROW = {
+    id: CH_TEXT,
+    work_id: WORK_ID,
+    chapter_number: 3,
+    chapter_number_text: '3',
+    chapter_kind: 'regular',
+    volume_number: 2,
+    volume_text: null,
+    title_ru: 'Глава 3',
+    language: 'ru',
+    page_count: 0,
+    published_at: '2026-01-04T00:00:00Z',
+    reading_source_id: 'src-1',
+    source_name: 'AniNova',
+    attribution_text: null,
+    reading_mode: 'licensed_hosted',
+    reading_url: null,
+    content_type: 'text',
+    word_count: 1500,
+  };
+  const HOSTED_IMG_ROW = {
+    ...HOSTED_TEXT_ROW,
+    id: CH_IMG,
+    chapter_number: 4,
+    chapter_number_text: '4',
+    title_ru: 'Глава 4',
+    page_count: 18,
+    content_type: 'images',
+    word_count: 0,
+    published_at: '2026-01-05T00:00:00Z',
+  };
+  const VOLUME_ROWS = [
+    { id: 'v2', work_id: WORK_ID, volume_number: 2, title_ru: 'Том 2', description_ru: null, published_at: null },
+    { id: 'v1', work_id: WORK_ID, volume_number: 1, title_ru: 'Том 1', description_ru: 'Первый том', published_at: '2026-01-01T00:00:00Z' },
+  ];
+
+  it('getComicDetail: сливает внешние и hosted-главы в порядке чтения и отдаёт тома по номеру', async () => {
+    mockFetch(
+      defaultRoutes({
+        comic_public_hosted_chapters: () => json([HOSTED_IMG_ROW, HOSTED_TEXT_ROW]),
+        comic_public_volumes: () => json(VOLUME_ROWS),
+      }),
+    );
+    const detail = await getComicDetail('sousou-no-frieren');
+    /* Нумерованные внешние и hosted — по номеру, ненумерованный бонус CH2 — в конце. */
+    expect(detail.chapters.map((c) => c.id)).toEqual([CH1, CH3, CH_TEXT, CH_IMG, CH2]);
+    expect(detail.chapters[2]).toMatchObject({ reading_mode: 'licensed_hosted', content_type: 'text', word_count: 1500 });
+    expect(detail.chapters[3]).toMatchObject({ reading_mode: 'licensed_hosted', content_type: 'images', word_count: null });
+    expect(detail.volumes.map((v) => v.volume_number)).toEqual([1, 2]);
+    expect(detail.volumes[0].title_ru).toBe('Том 1');
+  });
+
+  it('getComicDetail: дубликат id — побеждает hosted-запись, дубля в списке нет', async () => {
+    mockFetch(
+      defaultRoutes({
+        comic_public_hosted_chapters: () => json([{ ...HOSTED_TEXT_ROW, id: CH3 }]),
+      }),
+    );
+    const detail = await getComicDetail('sousou-no-frieren');
+    expect(detail.chapters.map((c) => c.id)).toEqual([CH1, CH3, CH2]);
+    const merged = detail.chapters.find((c) => c.id === CH3);
+    expect(merged?.reading_mode).toBe('licensed_hosted');
+    expect(merged?.content_type).toBe('text');
+  });
+
+  it('getComicDetail: недоступность hosted-эндпоинта не ломает внешние главы и тома', async () => {
+    mockFetch(
+      defaultRoutes({
+        comic_public_hosted_chapters: () => new Response('down', { status: 503 }),
+        comic_public_volumes: () => Promise.reject(new Error('offline')),
+      }),
+    );
+    const detail = await getComicDetail('sousou-no-frieren');
+    expect(detail.available).toBe(true);
+    expect(detail.chapters.map((c) => c.id)).toEqual([CH1, CH3, CH2]);
+    expect(detail.volumes).toEqual([]);
+  });
+
+  it('getComicChapter: находит hosted-главу и считает соседей вместе с hosted', async () => {
+    mockFetch(
+      defaultRoutes({
+        comic_public_hosted_chapters: () => json([HOSTED_TEXT_ROW, HOSTED_IMG_ROW]),
+      }),
+    );
+    const view = await getComicChapter('sousou-no-frieren', CH_TEXT);
+    expect(view.available).toBe(true);
+    expect(view.chapter).toMatchObject({ id: CH_TEXT, reading_mode: 'licensed_hosted', content_type: 'text' });
+    expect(view.prev?.id).toBe(CH3);
+    expect(view.next?.id).toBe(CH_IMG);
+
+    /* После hosted-изображений остаётся ненумерованный бонус CH2. */
+    const last = await getComicChapter('sousou-no-frieren', CH_IMG);
+    expect(last.next?.id).toBe(CH2);
+    expect(last.prev?.id).toBe(CH_TEXT);
+  });
+
+  it('getComicChapterPages: сортирует по page_number, читает comic_public_chapter_pages с order/limit', async () => {
+    const fetchFn = mockFetch(
+      defaultRoutes({
+        comic_public_chapter_pages: () =>
+          json([
+            { id: PAGE2, chapter_id: CH_IMG, page_number: 2, width: 900, height: 1300, format: 'png', byte_size: 10, checksum_sha256: SHA },
+            { id: PAGE1, chapter_id: CH_IMG, page_number: 1, width: 900, height: 1300, format: 'webp', byte_size: 10, checksum_sha256: SHA },
+            { id: 'broken', chapter_id: CH_IMG, page_number: 3, width: 900, height: 1300, format: 'gif', byte_size: 10, checksum_sha256: SHA },
+          ]),
+      }),
+    );
+    const pages = await getComicChapterPages(CH_IMG);
+    expect(pages.map((p) => p.id)).toEqual([PAGE1, PAGE2]);
+    const call = fetchFn.mock.calls.map((c) => String(c[0])).find((u) => u.includes('comic_public_chapter_pages?'));
+    expect(call).toBeDefined();
+    const qs = new URL(call as string).searchParams;
+    expect(qs.get('select')).toContain('page_number');
+    expect(qs.get('select')).not.toContain('storage_path');
+    expect(qs.get('chapter_id')).toBe(`eq.${CH_IMG}`);
+    expect(qs.get('order')).toBe('page_number.asc');
+    expect(qs.get('limit')).toBe('5000');
+  });
+
+  it('getComicChapterPages: невалидный UUID — без сети; сбой сети — пустой список', async () => {
+    const fetchFn = mockFetch(defaultRoutes());
+    expect(await getComicChapterPages('not-a-uuid')).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    mockFetch(defaultRoutes({ comic_public_chapter_pages: () => Promise.reject(new Error('offline')) }));
+    expect(await getComicChapterPages(CH_IMG)).toEqual([]);
+  });
+
+  it('getComicChapterText: отдаёт ru-текст; не-ru и невалидный UUID → null', async () => {
+    const row = {
+      chapter_id: CH_TEXT,
+      work_id: WORK_ID,
+      language: 'ru',
+      format: 'markdown',
+      content: '# Заголовок\n\nТекст главы.',
+      char_count: 26,
+      word_count: 4,
+      updated_at: '2026-12-27T00:00:00Z',
+    };
+    const fetchFn = mockFetch(defaultRoutes({ comic_public_chapter_texts: () => json([row]) }));
+    const text = await getComicChapterText(CH_TEXT);
+    expect(text).toMatchObject({ chapter_id: CH_TEXT, language: 'ru', format: 'markdown', word_count: 4 });
+    const call = fetchFn.mock.calls.map((c) => String(c[0])).find((u) => u.includes('comic_public_chapter_texts?'));
+    const qs = new URL(call as string).searchParams;
+    expect(qs.get('chapter_id')).toBe(`eq.${CH_TEXT}`);
+    expect(qs.get('limit')).toBe('1');
+
+    const fetchFn2 = mockFetch(defaultRoutes({ comic_public_chapter_texts: () => json([row]) }));
+    expect(await getComicChapterText('nope')).toBeNull();
+    expect(fetchFn2).not.toHaveBeenCalled();
+
+    mockFetch(defaultRoutes({ comic_public_chapter_texts: () => json([{ ...row, language: 'en' }]) }));
+    expect(await getComicChapterText(CH_TEXT)).toBeNull();
+
+    mockFetch(defaultRoutes({ comic_public_chapter_texts: () => new Response('down', { status: 500 }) }));
+    expect(await getComicChapterText(CH_TEXT)).toBeNull();
   });
 });

@@ -603,6 +603,172 @@
   box-shadow: none;
 }
 
+/* ---------- Тома в списке глав ---------- */
+
+.comic-volume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 14px 0 4px;
+  padding: 6px 4px 4px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.comic-volume:first-child {
+  margin-top: 0;
+}
+
+.comic-volume__num {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent-text);
+}
+
+.comic-volume__title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* ---------- Hosted-читалка (GB-16) ---------- */
+
+.comic-hosted {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.comic-hosted__meta {
+  margin: 0;
+  color: var(--muted-2);
+  font-size: 13px;
+}
+
+.comic-hosted__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.comic-hosted__counter {
+  color: var(--muted);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.comic-hosted__stage {
+  display: flex;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  overflow: hidden;
+  min-height: 240px;
+}
+
+.comic-hosted__page {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.comic-hosted__jump {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.comic-hosted__jump input {
+  width: 76px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+}
+
+.comic-hosted__end {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+
+.comic-hosted__end-text {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.comic-text {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 72ch;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.comic-text__heading {
+  margin: 6px 0 0;
+  font-size: 19px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.comic-text__paragraph {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.comic-text__quote {
+  margin: 0;
+  padding: 4px 0 4px 14px;
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+}
+
+.comic-text__quote p {
+  margin: 0;
+}
+
+.comic-text__list {
+  margin: 0;
+  padding-left: 22px;
+}
+
+.comic-text__list li + li {
+  margin-top: 4px;
+}
+
+.comic-text__divider {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
 /* ---------- Адаптив ---------- */
 
 @media (max-width: 760px) {
