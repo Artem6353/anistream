@@ -18,6 +18,74 @@ create table if not exists public.notification_preferences (
   primary key (user_id, category, channel)
 );
 
+-- 1a. Совместимость с унаследованной таблицей notification_preferences.
+-- На managed staging до этой миграции уже существует старая таблица
+-- (user_id, new_episodes, general, updated_at) с PK (user_id), созданная более
+-- ранней миграцией. CREATE TABLE IF NOT EXISTS её не меняет, поэтому приводим
+-- таблицу к целевой схеме C без потери данных: general → system (in_app),
+-- new_episodes → anime_releases (in_app), PK (user_id) → (user_id, category, channel).
+-- На чистой БД (и в PGlite-тестах) блок ничего не делает.
+do $$
+declare
+  v_pk text;
+begin
+  if exists (
+    select 1 from information_schema.columns
+     where table_schema = 'public' and table_name = 'notification_preferences' and column_name = 'new_episodes'
+  ) then
+    alter table public.notification_preferences add column if not exists category text;
+    alter table public.notification_preferences add column if not exists channel text;
+    alter table public.notification_preferences add column if not exists enabled boolean not null default true;
+    alter table public.notification_preferences add column if not exists mode text not null default 'instant';
+    -- Унаследованные NOT NULL-колонки получают значения по умолчанию, чтобы новые строки матрицы могли вставляться.
+    alter table public.notification_preferences alter column new_episodes set default false;
+    alter table public.notification_preferences alter column general set default false;
+    alter table public.notification_preferences alter column updated_at set default now();
+
+    -- general → system (in_app), флаг enabled сохраняется.
+    update public.notification_preferences
+       set category = 'system', channel = 'in_app', mode = 'instant', enabled = coalesce(general, true)
+     where category is null;
+
+    -- PK (user_id) → (user_id, category, channel).
+    select c.conname into v_pk
+      from pg_constraint c
+     where c.conrelid = 'public.notification_preferences'::regclass
+       and c.contype = 'p'
+       and (select array_agg(at.attname::text order by k.ord)
+              from unnest(c.conkey) with ordinality as k(attnum, ord)
+              join pg_attribute at on at.attrelid = c.conrelid and at.attnum = k.attnum) = array['user_id'];
+    if v_pk is not null then
+      execute format('alter table public.notification_preferences drop constraint %I', v_pk);
+    end if;
+    if not exists (select 1 from pg_constraint where conrelid = 'public.notification_preferences'::regclass and contype = 'p') then
+      alter table public.notification_preferences add constraint notification_preferences_pkey primary key (user_id, category, channel);
+    end if;
+
+    -- new_episodes → anime_releases (in_app), флаг enabled сохраняется.
+    insert into public.notification_preferences (user_id, category, channel, enabled, mode, updated_at)
+    select user_id, 'anime_releases', 'in_app', coalesce(new_episodes, true), 'instant', coalesce(updated_at, now())
+      from public.notification_preferences
+     where category = 'system'
+    on conflict (user_id, category, channel) do nothing;
+
+    alter table public.notification_preferences alter column category set not null;
+    alter table public.notification_preferences alter column channel set not null;
+    if not exists (select 1 from pg_constraint where conrelid = 'public.notification_preferences'::regclass and conname = 'notification_preferences_category_check') then
+      alter table public.notification_preferences add constraint notification_preferences_category_check
+        check (category in ('follows', 'interactions', 'clubs', 'anime_releases', 'comics_releases', 'schedule', 'system'));
+    end if;
+    if not exists (select 1 from pg_constraint where conrelid = 'public.notification_preferences'::regclass and conname = 'notification_preferences_channel_check') then
+      alter table public.notification_preferences add constraint notification_preferences_channel_check
+        check (channel in ('in_app', 'push', 'email'));
+    end if;
+    if not exists (select 1 from pg_constraint where conrelid = 'public.notification_preferences'::regclass and conname = 'notification_preferences_mode_check') then
+      alter table public.notification_preferences add constraint notification_preferences_mode_check
+        check (mode in ('instant', 'digest'));
+    end if;
+  end if;
+end $$;
+
 alter table public.notification_preferences enable row level security;
 
 drop policy if exists notification_preferences_own_select on public.notification_preferences;
