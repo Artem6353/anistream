@@ -6,7 +6,9 @@ import { GenreView } from '@/components/anime/GenreView';
 import { JsonLd, breadcrumbsLd, itemListLd } from '@/components/system/JsonLd';
 import { getProvidersConfig } from '@/lib/config/providers.config';
 
-export const revalidate = 1800;
+/* P0 (2026-12): 1800 → 21600 (6 ч). Жанровые списки зависят только от каталога
+   (страница ~0,5 МБ HTML+RSC, 30-минутный ISR давал заметные ISR Writes). */
+export const revalidate = 21600;
 
 /* Аудит 2026-10 (ТЗ 2.2): добавлен generateStaticParams — без него маршрут
  * оставался динамическим (ƒ) и Vercel отдавал его с cache-control: private, no-store. */

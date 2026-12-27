@@ -2,6 +2,7 @@ import { weekBounds, mskDayIndex } from './schedule-core';
 export { weekBounds, groupByDay, todayIndex, mskDayIndex } from './schedule-core';
 import type { ScheduleEntry } from './types';
 import { loadTitles, titleById } from './catalog';
+import { DATA_REVALIDATE } from './cache-policy';
 
 /**
  * Расписание выхода серий (аудит 2026-10, ТЗ 1.1).
@@ -29,7 +30,11 @@ const RECENT_DAYS = 2;
 
 type Row = { anime_id: number; episode: number; airing_at: string };
 
-async function readDbWindow(startMs: number, endMs: number): Promise<ScheduleEntry[] | null> {
+async function readDbWindow(
+  startMs: number,
+  endMs: number,
+  revalidateSec: number = DATA_REVALIDATE.schedule,
+): Promise<ScheduleEntry[] | null> {
   if (!SUPA_URL || !SUPA_ANON) return null;
   const from = new Date(startMs).toISOString();
   const to = new Date(endMs).toISOString();
@@ -41,8 +46,10 @@ async function readDbWindow(startMs: number, endMs: number): Promise<ScheduleEnt
     const res = await fetch(query, {
       headers: { apikey: SUPA_ANON, Authorization: `Bearer ${SUPA_ANON}` },
       signal: AbortSignal.timeout(6000),
-      /* ISR-кэш: страница и так ревалидируется раз в 10 минут, не дёргаем БД чаще. */
-      next: { revalidate: 600 },
+      /* ISR-кэш: интервал задаёт вызывающая страница (data-кэш не опускает её
+         revalidate). P0 (2026-12): раньше здесь было жёстко 600 с — из-за этого
+         главная с export revalidate = 3600 фактически ревалидировалась каждые 10 минут. */
+      next: { revalidate: revalidateSec },
     });
     if (!res.ok) return null;
     const rows = (await res.json()) as Row[];
@@ -100,10 +107,12 @@ export interface WeekSchedule {
   freshAt: number | null;
 }
 
-/** Расписание на окно −2…+8 дней. Не бросает: при любом сбое — пустой список. */
-export async function getSchedule(now = Date.now()): Promise<WeekSchedule> {
+/** Расписание на окно −2…+8 дней. Не бросает: при любом сбое — пустой список.
+ *  opts.revalidate — интервал data-кэша (по умолчанию 600 с, как у /schedule;
+ *  главная передаёт 3600, чтобы не опускать собственный revalidate). */
+export async function getSchedule(now = Date.now(), opts: { revalidate?: number } = {}): Promise<WeekSchedule> {
   const { startMs, endMs } = scheduleWindow(now);
-  const fromDb = await readDbWindow(startMs, endMs);
+  const fromDb = await readDbWindow(startMs, endMs, opts.revalidate ?? DATA_REVALIDATE.schedule);
   const entries = fromDb && fromDb.length ? fromDb : catalogWeek(startMs, endMs);
   const freshAt = entries.reduce((m, e) => (e.at > m ? e.at : m), 0) || null;
   return {

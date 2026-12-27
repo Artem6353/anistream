@@ -2,6 +2,7 @@ import type { Title } from './types';
 import { loadTitles } from './catalog';
 import { episodeCount } from './episodes';
 import { setReleasedOverrides } from './episode-overrides';
+import { DATA_REVALIDATE, ongoingProgressRevalidate } from './cache-policy';
 
 /**
  * Чтение таблицы `episodes` из Supabase (аудит 2026-10, ТЗ 1.3).
@@ -52,8 +53,10 @@ export async function getEpisodeData(animeId: number): Promise<EpisodeData | nul
     const res = await fetch(url, {
       headers: { apikey: SUPA_ANON, Authorization: `Bearer ${SUPA_ANON}` },
       signal: AbortSignal.timeout(5000),
-      /* ISR-кэш: страница тайтла и так ревалидируется, не дёргаем БД на каждый запрос. */
-      next: { revalidate: 3600 },
+      /* ISR-кэш: страницы тайтла/серии ревалидируются раз в сутки (ISR_REVALIDATE).
+         Раньше здесь стояло 3600 — и это опускало эффективный ISR страницы тайтла
+         с 86400 до 3600 (каждый час перезапись HTML+RSC). */
+      next: { revalidate: DATA_REVALIDATE.episodeData },
     });
     if (!res.ok) return null;
     const rows = (await res.json()) as DbEpisodeRow[];
@@ -127,18 +130,20 @@ async function fetchJson<T>(path: string, opts: { noStore?: boolean } = {}): Pro
   const key = SUPA_SERVICE || SUPA_ANON;
   /* ИНЦИДЕНТ 2026-10-13 (500 FUNCTION_INVOCATION_FAILED на всех онгоингах):
      releasedFromDb() зовётся из рендера СТАТИЧЕСКИХ ISR-страниц
-     (/anime/[slug], /anime/[slug]/[episode], revalidate 3600) через
+     (/anime/[slug], /anime/[slug]/[episode]) через
      releasedCountFor(). Стоявший здесь cache:'no-store' превращал страницу
      «из статической в динамическую» прямо в рантайме, а Next 16 в проде
      делает это жёсткой ошибкой «Page changed from static to dynamic at
      runtime» → /500 на каждом онгоинге (one-piece, conan, sazae-san…).
-     Теперь по умолчанию запрос идёт в data-кэш Next (revalidate 300 с —
-     «сколько серий вышло» может отстать на 5 минут, это цена живых ISR-страниц),
-     а no-store разрешён ТОЛЬКО вне рендера: прайм при старте процесса
-     (module-scope / instrumentation) передаёт { noStore: true }. */
+     Теперь по умолчанию запрос идёт в data-кэш Next, а no-store разрешён ТОЛЬКО
+     вне рендера: прайм при старте процесса (module-scope / instrumentation)
+     передаёт { noStore: true }.
+     P0 (2026-12): было revalidate 300 с (env EPISODES_DB_REVALIDATE_SEC) — оно
+     опускало ISR страниц онгоингов до 5 минут. Теперь по умолчанию 3600 с
+     (lib/cache-policy.ts), «сколько серий вышло» отстаёт максимум на час. */
   const cacheInit = opts.noStore
     ? { cache: 'no-store' as const }
-    : { next: { revalidate: Number(process.env.EPISODES_DB_REVALIDATE_SEC ?? 300) } };
+    : { next: { revalidate: ongoingProgressRevalidate() } };
   try {
     const res = await fetch(`${SUPA_URL}/rest/v1/${path}`, {
       headers: { apikey: key, Authorization: `Bearer ${key}` },

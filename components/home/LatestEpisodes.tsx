@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { getSchedule, scheduleWindow } from '@/lib/schedule';
+import { DATA_REVALIDATE } from '@/lib/cache-policy';
 import { mskDayIndex } from '@/lib/schedule-core';
 import { formatClock } from '@/lib/format';
 import type { ScheduleEntry } from '@/lib/types';
@@ -54,7 +55,9 @@ export async function LatestEpisodes() {
   /* RSC: время фиксируется на момент ISR-ревалидации (revalidate 3600 на главной). */
   // eslint-disable-next-line react-hooks/purity
   const now = Date.now();
-  const { entries, source } = await getSchedule(now);
+  /* data-кэш расписания на 3600 (не 600): иначе Next опускал бы эффективный
+     revalidate главной до 10 минут и перезаписывал HTML/RSC каждые 10 минут. */
+  const { entries, source } = await getSchedule(now, { revalidate: DATA_REVALIDATE.scheduleHome });
   const { startMs, endMs } = scheduleWindow(now);
 
   const byDay = new Map<DayKey, ScheduleEntry[]>();

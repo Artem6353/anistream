@@ -4,6 +4,7 @@ import { cacheEntriesForSlug } from '@/lib/providers/cache';
 import { releasedCountFor } from '@/lib/episode-data';
 import { titleHasSources } from '@/lib/episode-sources';
 import { computeAvailability } from '@/lib/availability';
+import { DATA_REVALIDATE } from '@/lib/cache-policy';
 
 /** Доступность серий: cache (прямой ответ провайдера) | synth (шаблон CVH/AniBoom)
  *  | guess (подбор пулом озвучек) | none.
@@ -27,7 +28,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ slu
   const total = (await releasedCountFor(title)) ?? 0;
   const entries = await cacheEntriesForSlug(slug);
   const episodes = computeAvailability({ total, entries, shikimoriId: title.shikimori?.id ?? null });
-  const verified = await titleHasSources(title);
+  /* У маршрута собственный s-maxage=600: сохраняем прежнюю свежесть проверки (600 с),
+     не опуская при этом ISR страниц серий (там titleHasSources кэшируется на сутки). */
+  const verified = await titleHasSources(title, { revalidate: DATA_REVALIDATE.availability });
   /* Аудит 01.10, итерация 2: роут читает searchParams → это dynamic-FUNCTION,
      revalidate=600 на таких не работает (зонд: x-vercel-cache MISS на повторах),
      а край уважает s-maxage в ответе функции. Поэтому: без revalidate, с явным
