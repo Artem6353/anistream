@@ -2,9 +2,11 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ProfileHeader, type PublicProfile } from '@/components/profile/ProfileHeader';
+import { ProfileSocialControls } from '@/components/social/ProfileSocialControls';
 import { loadPublicLibrary, loadPublicProfile } from '@/lib/account/data';
 import { LIBRARY_STATUS_LABEL, WORK_KIND_LABEL, type LibraryStatus, type WorkKind } from '@/lib/account/library';
 import '../../user-platform.css';
+import '../../social-platform.css';
 
 export const metadata: Metadata = { title: 'Профиль пользователя' };
 export const dynamic = 'force-dynamic';
@@ -45,7 +47,9 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
 
   return (
     <div className="container ds-page">
-      <ProfileHeader profile={headerProfile} displayName={profile.display_name ?? undefined} />
+      <ProfileHeader profile={headerProfile} displayName={profile.display_name ?? undefined}>
+        <ProfileSocialControls username={profile.username ?? username} />
+      </ProfileHeader>
       <p className="pheader__pubnote">
         {joined ? `В AniNova с ${joined}. ` : ''}
         {profile.visibility === 'public' ? 'Публичный профиль.' : 'Закрытый профиль: библиотека и списки скрыты владельцем.'}
