@@ -188,7 +188,7 @@ export default async function ComicPage({ params }: Props) {
         </div>
       </article>
 
-      <ChapterList slug={work.slug} chapters={detail.chapters} />
+      <ChapterList slug={work.slug} chapters={detail.chapters} volumes={detail.volumes} />
 
       {detail.adaptations.length ? (
         <section className="comics-section" aria-label="Экранизации">

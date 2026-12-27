@@ -3,7 +3,17 @@ import type { ComicCatalogRole } from './types';
 
 /** Подписи публичного Comics-слоя (русский UI; сайт только RU). */
 
-export const COMIC_KIND_ORDER: readonly string[] = ['manga', 'manhwa', 'manhua', 'webtoon', 'comic', 'one_shot'];
+export const COMIC_KIND_ORDER: readonly string[] = [
+  'manga',
+  'manhwa',
+  'manhua',
+  'webtoon',
+  'comic',
+  'one_shot',
+  'novel',
+  'light_novel',
+  'web_novel',
+];
 
 export const COMIC_KIND_LABELS: Record<string, string> = {
   manga: 'Манга',
@@ -12,6 +22,9 @@ export const COMIC_KIND_LABELS: Record<string, string> = {
   webtoon: 'Вебтун',
   comic: 'Комикс',
   one_shot: 'Ваншот',
+  novel: 'Роман',
+  light_novel: 'Ранобэ',
+  web_novel: 'Сетевой роман',
 };
 
 export const COMIC_STATUS_LABELS: Record<string, string> = {
@@ -86,6 +99,60 @@ export function comicChapterLabel(ch: { chapter_kind?: string | null; chapter_nu
   const num = (ch.chapter_number_text ?? '').trim();
   if (!num) return kind;
   return num.toLowerCase().startsWith(kind.toLowerCase()) ? num : `${kind} ${num}`;
+}
+
+/** 1234567 → «1 234 567» (детерминированно, без locale-зависимости SSR/CSR). */
+export function comicNumberLabel(value: number): string {
+  const n = Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
+
+function pluralRu(n: number, forms: readonly [string, string, string]): string {
+  const abs = Math.abs(Math.trunc(n)) % 100;
+  const last = abs % 10;
+  if (abs > 10 && abs < 20) return forms[2];
+  if (last > 1 && last < 5) return forms[1];
+  if (last === 1) return forms[0];
+  return forms[2];
+}
+
+/** «1 слово», «2 слова», «12 345 слов». */
+export function comicWordCountLabel(count: number): string {
+  const safe = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+  return `${comicNumberLabel(safe)} ${pluralRu(safe, ['слово', 'слова', 'слов'])}`;
+}
+
+/** «1 знак», «2 знака», «12 345 знаков». */
+export function comicCharCountLabel(count: number): string {
+  const safe = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+  return `${comicNumberLabel(safe)} ${pluralRu(safe, ['знак', 'знака', 'знаков'])}`;
+}
+
+/** Номер тома без хвостовых нулей: 1 → «1», 1.5 → «1.5», 1.50 → «1.5». */
+export function comicVolumeNumberLabel(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '';
+  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
+}
+
+export const comicVolumeLabel = (value: number): string => {
+  const num = comicVolumeNumberLabel(value);
+  return num ? `Том ${num}` : '';
+};
+
+/**
+ * Содержательная метка главы: для текстовых hosted-глав — число слов, для
+ * остальных — число страниц (если оно известно и больше нуля).
+ */
+export function comicChapterContentLabel(ch: {
+  reading_mode?: string | null;
+  content_type?: string | null;
+  page_count?: number | null;
+  word_count?: number | null;
+}): string {
+  if (ch.reading_mode === 'licensed_hosted' && ch.content_type === 'text') {
+    return typeof ch.word_count === 'number' && ch.word_count > 0 ? comicWordCountLabel(ch.word_count) : '';
+  }
+  return typeof ch.page_count === 'number' && ch.page_count > 0 ? `${ch.page_count} стр.` : '';
 }
 
 export const comicRoleLabel = (role: string | null | undefined): string =>

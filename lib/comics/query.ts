@@ -11,7 +11,17 @@ export const COMICS_MAX_QUERY_LENGTH = 80;
 export const COMICS_MAX_GENRE_LENGTH = 40;
 export const COMICS_MAX_PAGE = 1000;
 
-export const COMIC_KINDS: readonly ComicKind[] = ['manga', 'manhwa', 'manhua', 'webtoon', 'comic', 'one_shot'];
+export const COMIC_KINDS: readonly ComicKind[] = [
+  'manga',
+  'manhwa',
+  'manhua',
+  'webtoon',
+  'comic',
+  'one_shot',
+  'novel',
+  'light_novel',
+  'web_novel',
+];
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const GENRE_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
@@ -58,6 +68,39 @@ export const CHAPTER_SELECT = [
   'reading_mode',
   'reading_url',
 ].join(',');
+
+/**
+ * Колонки hosted-глав (comic_public_hosted_chapters): тот же список, что у
+ * comic_public_chapters, плюс content_type и word_count. Читается отдельным
+ * представлением и сливается с внешними главами в порядке чтения.
+ */
+export const HOSTED_CHAPTER_SELECT = `${CHAPTER_SELECT},content_type,word_count`;
+
+/** Метаданные страниц hosted-главы: без storage_path (он не покидает сервер). */
+export const CHAPTER_PAGE_SELECT = [
+  'id',
+  'chapter_id',
+  'work_id',
+  'page_number',
+  'width',
+  'height',
+  'format',
+  'byte_size',
+  'checksum_sha256',
+].join(',');
+
+export const CHAPTER_TEXT_SELECT = [
+  'chapter_id',
+  'work_id',
+  'language',
+  'format',
+  'content',
+  'char_count',
+  'word_count',
+  'updated_at',
+].join(',');
+
+export const VOLUME_SELECT = ['id', 'work_id', 'volume_number', 'title_ru', 'description_ru', 'published_at'].join(',');
 
 export function isUuid(value: string): boolean {
   return UUID_RE.test(value);
@@ -148,6 +191,43 @@ export function buildComicChaptersByWorkQuery(workId: string): string {
     work_id: `eq.${workId}`,
     order: 'chapter_number.asc.nullslast,chapter_number_text.asc',
     limit: '500',
+  }).toString();
+}
+
+export function buildComicHostedChaptersByWorkQuery(workId: string): string {
+  return new URLSearchParams({
+    select: HOSTED_CHAPTER_SELECT,
+    work_id: `eq.${workId}`,
+    order: 'chapter_number.asc.nullslast,chapter_number_text.asc',
+    limit: '500',
+  }).toString();
+}
+
+export function buildComicVolumesQuery(workId: string): string {
+  return new URLSearchParams({
+    select: VOLUME_SELECT,
+    work_id: `eq.${workId}`,
+    order: 'volume_number.asc',
+    limit: '500',
+  }).toString();
+}
+
+/** Страницы hosted-главы в порядке чтения (page_number ASC). */
+export function buildComicChapterPagesQuery(chapterId: string): string {
+  return new URLSearchParams({
+    select: CHAPTER_PAGE_SELECT,
+    chapter_id: `eq.${chapterId}`,
+    order: 'page_number.asc',
+    limit: '5000',
+  }).toString();
+}
+
+/** Текст hosted-главы (не более одной строки на главу). */
+export function buildComicChapterTextQuery(chapterId: string): string {
+  return new URLSearchParams({
+    select: CHAPTER_TEXT_SELECT,
+    chapter_id: `eq.${chapterId}`,
+    limit: '1',
   }).toString();
 }
 

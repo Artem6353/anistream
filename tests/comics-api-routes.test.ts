@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * Контракт API-маршрутов комиксов (P4):
@@ -28,6 +28,7 @@ vi.mock('@/lib/supabase/server', () => ({ createServerSupabase: h.createServerSu
 import { GET as listGET } from '../app/api/comics/route';
 import { GET as detailGET } from '../app/api/comics/[slug]/route';
 import { GET as progressGET, POST as progressPOST } from '../app/api/comics/progress/route';
+import { GET as pageGET } from '../app/api/comics/pages/[page]/route';
 
 const CACHE = 'public, s-maxage=300, stale-while-revalidate=60';
 const CH1 = '22222222-2222-4222-8222-222222222222';
@@ -275,5 +276,163 @@ describe('POST /api/comics/progress', () => {
     const res = await progressPOST(jsonRequest('https://aninova.test/api/comics/progress', { chapter_id: CH1 }));
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: 'progress_write_failed' });
+  });
+});
+
+describe('GET /api/comics/pages/[page] (GB-16)', () => {
+  const SB = 'https://staging.supabase.test';
+  const KEY = 'service-test-key';
+  const PAGE_ID = '88888888-8888-4888-8888-888888888881';
+  const STORAGE_PATH = 'comics/hosted/work-one/1/001.webp';
+  const SIGNED = `${SB}/storage/v1/object/sign/comic-pages/${STORAGE_PATH}?token=abc`;
+
+  type Call = { url: URL; init?: RequestInit };
+  type Handler = (call: Call) => Response | Promise<Response>;
+
+  const json = (body: unknown): Response =>
+    new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+
+  function mockStorageFetch(routes: Record<string, Handler>) {
+    const fn = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const key = `${url.pathname}${url.search}`;
+      const handler = routes[key] ?? routes[url.pathname];
+      if (!handler) return new Response('not mocked', { status: 500 });
+      return handler({ url, init });
+    });
+    vi.stubGlobal('fetch', fn);
+    return fn;
+  }
+
+  const visibleKey = `/rest/v1/comic_public_chapter_pages?select=id&id=eq.${PAGE_ID}&limit=1`;
+  const baseKey = `/rest/v1/comic_chapter_pages?select=storage_path&id=eq.${PAGE_ID}&limit=1`;
+  const signKey = `/storage/v1/object/sign/comic-pages/${STORAGE_PATH}`;
+
+  function okRoutes(overrides: Record<string, Handler> = {}): Record<string, Handler> {
+    return {
+      [visibleKey]: () => json([{ id: PAGE_ID }]),
+      [baseKey]: () => json([{ storage_path: STORAGE_PATH }]),
+      [signKey]: () => json({ signedURL: `/object/sign/comic-pages/${STORAGE_PATH}?token=abc` }),
+      ...overrides,
+    };
+  }
+
+  const call = (page = PAGE_ID) => pageGET(new Request(`https://aninova.test/api/comics/pages/${page}`), { params: Promise.resolve({ page }) });
+
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', SB);
+    vi.stubEnv('SUPABASE_SERVICE_KEY', KEY);
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it('без env (URL/сервисный ключ) → 503 reader_not_configured, сеть не трогаем', async () => {
+    vi.stubEnv('SUPABASE_SERVICE_KEY', '');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+    const fetchFn = mockStorageFetch(okRoutes());
+    const res = await call();
+    expect(res.status).toBe(503);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ error: 'reader_not_configured' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('SUPABASE_SERVICE_ROLE_KEY работает как фолбэк', async () => {
+    vi.stubEnv('SUPABASE_SERVICE_KEY', '');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', KEY);
+    mockStorageFetch(okRoutes());
+    expect((await call()).status).toBe(307);
+  });
+
+  it('невалидный UUID → 404 page_not_found без сети', async () => {
+    const fetchFn = mockStorageFetch(okRoutes());
+    const res = await call('not-a-uuid');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'page_not_found' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('страница не видна в comic_public_chapter_pages → 404, storage_path не читаем', async () => {
+    const fetchFn = mockStorageFetch(okRoutes({ [visibleKey]: () => json([]) }));
+    const res = await call();
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'page_not_found' });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('сбой проверки видимости → 502 reader_lookup_failed', async () => {
+    mockStorageFetch(okRoutes({ [visibleKey]: () => new Response('boom', { status: 500 }) }));
+    const res = await call();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'reader_lookup_failed' });
+
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new Error('offline'))));
+    expect(await (await call()).json()).toEqual({ error: 'reader_lookup_failed' });
+  });
+
+  it('сбой чтения базовой таблицы → 502 reader_lookup_failed', async () => {
+    mockStorageFetch(okRoutes({ [baseKey]: () => new Response('boom', { status: 403 }) }));
+    const res = await call();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'reader_lookup_failed' });
+  });
+
+  it('некорректный или отсутствующий storage_path → 502 reader_storage_failed, подписи нет', async () => {
+    for (const storage_path of ['../secret/file.webp', 'comics/a.exe', 'other/x.webp', '', null]) {
+      const fetchFn = mockStorageFetch(okRoutes({ [baseKey]: () => json([{ storage_path }]) }));
+      const res = await call();
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: 'reader_storage_failed' });
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    }
+    const fetchErr = mockStorageFetch(okRoutes({ [baseKey]: () => json([]) }));
+    expect((await call()).status).toBe(502);
+    expect(fetchErr).toHaveBeenCalledTimes(2);
+  });
+
+  it('Storage не выдал signed URL / чужая ссылка → 502 reader_storage_failed', async () => {
+    for (const signedURL of [null, '', 'https://evil.example.com/storage/v1/object/sign/x', 'javascript:alert(1)']) {
+      mockStorageFetch(okRoutes({ [signKey]: () => json({ signedURL }) }));
+      const res = await call();
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: 'reader_storage_failed' });
+    }
+    mockStorageFetch(okRoutes({ [signKey]: () => new Response('denied', { status: 403 }) }));
+    expect((await call()).status).toBe(502);
+  });
+
+  it('успех → 307 на короткоживущую signed-ссылку с защитными заголовками', async () => {
+    const fetchFn = mockStorageFetch(okRoutes());
+    const res = await call();
+    expect(res.status).toBe(307);
+    expect(res.headers.get('location')).toBe(SIGNED);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+
+    const calls = fetchFn.mock.calls as Array<[string, RequestInit]>;
+    expect(calls).toHaveLength(3);
+    /* 1. Проверка видимости — сервисным ключом, без анонимного доступа. */
+    expect(calls[0][0]).toBe(`${SB}${visibleKey}`);
+    const headers = calls[0][1].headers as Record<string, string>;
+    expect(headers.apikey).toBe(KEY);
+    expect(headers.Authorization).toBe(`Bearer ${KEY}`);
+    /* 2. Базовая таблица — только storage_path. */
+    expect(calls[1][0]).toBe(`${SB}${baseKey}`);
+    /* 3. Подпись объекта в приватном bucket comic-pages с коротким TTL. */
+    expect(calls[2][0]).toBe(`${SB}${signKey}`);
+    expect(calls[2][1].method).toBe('POST');
+    expect(JSON.parse(String(calls[2][1].body))).toEqual({ expiresIn: 120 });
+  });
+
+  it('абсолютный signedURL своего Storage принимается', async () => {
+    mockStorageFetch(okRoutes({ [signKey]: () => json({ signedURL: SIGNED }) }));
+    const res = await call();
+    expect(res.status).toBe(307);
+    expect(res.headers.get('location')).toBe(SIGNED);
   });
 });
