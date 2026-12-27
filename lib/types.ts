@@ -64,6 +64,8 @@ export interface Title {
   shikimori?: { id: number; ru: string | null; description: string | null; score: number } | null;
   /** Официальные сервисы просмотра (блок «Где смотреть легально», LEGAL_WATCH_ENABLED). */
   legalWatch?: { name: string; url: string; note?: string | null }[];
+  /** Синонимы названия (альтернативные переводы, сокращения) — для поиска v2. */
+  aliases?: string[];
 }
 
 /** S2.2 (аудит 28.09): проекция тайтла для карточек PosterCard. Полный Title (~2.7 КБ JSON:
