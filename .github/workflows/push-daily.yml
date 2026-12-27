@@ -19,5 +19,7 @@ jobs:
           VAPID_PUBLIC: ${{ secrets.VAPID_PUBLIC }}
           VAPID_PRIVATE: ${{ secrets.VAPID_PRIVATE }}
           PUSH_CONTACT: ${{ secrets.PUSH_CONTACT }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+# ВАЖНО: секрет SUPABASE_URL устарел (401 Invalid API key с 14.12.2026). Актуальный URL
+# проекта — NEXT_PUBLIC_SUPABASE_URL (как в sync-*/hydrate/db-size/audit-episode-coverage).
+          SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
