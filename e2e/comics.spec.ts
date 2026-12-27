@@ -33,6 +33,23 @@ const CH2 = '33333333-3333-4333-8333-333333333333';
 const CH3 = '44444444-4444-4444-8444-444444444444';
 const MISSING_UUID = '55555555-5555-4555-8555-555555555555';
 
+/* --- GB-16: hosted-работа (новелла). В списке каталога её нет — только slug-выдача. --- */
+const HOSTED_WORK_ID = '11111111-1111-4111-8111-333333333333';
+const HCH_IMG = '66666666-6666-4666-8666-666666666661';
+const HCH_TEXT = '66666666-6666-4666-8666-666666666662';
+const HP1 = '77777777-7777-4777-8777-777777777771';
+const HP2 = '77777777-7777-4777-8777-777777777772';
+const HP3 = '77777777-7777-4777-8777-777777777773';
+/* Страница, которой нет в публичном представлении (чужая/скрытая) → 404. */
+const HP_HIDDEN = '77777777-7777-4777-8777-777777777779';
+const SERVICE_KEY = 'test-service-key';
+const SIGN_PREFIX = '/storage/v1/object/sign/comic-pages/';
+/* Валидный PNG 1×1: браузер реально декодирует картинку, отданную моком Storage. */
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
 const WORK = {
   id: WORK_ID,
   slug: 'sousou-no-frieren',
@@ -77,6 +94,115 @@ const WORK2 = {
 };
 
 const WORKS = [WORK, WORK2];
+
+const HOSTED_WORK = {
+  ...WORK,
+  id: HOSTED_WORK_ID,
+  slug: 'hosted-neon',
+  title_ru: 'Хостовая новелла',
+  kind: 'light_novel',
+  publication_year: 2025,
+  publishing_status: 'ongoing',
+  description_ru: 'Новелла с hosted-главами: изображения и текст.',
+  total_chapters_known: 2,
+  volumes_known: 1,
+  genres: ['fantasy'],
+  release_date: null,
+  release_date_precision: 'unknown',
+  published_at: '2026-02-01T00:00:00Z',
+  country_code: 'JP',
+  search_aliases: 'Hosted Neon',
+  source_anime_count: 0,
+  role: 'related',
+};
+const ALL_WORKS = [...WORKS, HOSTED_WORK];
+
+const HOSTED_TEXT_CONTENT = [
+  '# Глава 2. Встреча',
+  '',
+  'Первый абзац текста второй главы.',
+  '',
+  '> Цитата из главы.',
+  '',
+  '- Пункт один',
+  '- Пункт два',
+].join('\n');
+const HOSTED_TEXT_WORDS = HOSTED_TEXT_CONTENT.trim().split(/\s+/).length;
+
+/* Порядок в моке перемешан: страница обязана отсортировать hosted-главы сама. */
+const HOSTED_CHAPTERS = [
+  {
+    id: HCH_TEXT,
+    work_id: HOSTED_WORK_ID,
+    chapter_number: 2,
+    chapter_number_text: '2',
+    chapter_kind: 'regular',
+    volume_number: 1,
+    volume_text: null,
+    title_ru: null,
+    language: 'ru',
+    page_count: 0,
+    published_at: '2026-02-02T00:00:00Z',
+    reading_source_id: 'src-hosted-text',
+    source_name: 'Hosted Text',
+    attribution_text: null,
+    reading_mode: 'licensed_hosted',
+    reading_url: null,
+    content_type: 'text',
+    word_count: HOSTED_TEXT_WORDS,
+  },
+  {
+    id: HCH_IMG,
+    work_id: HOSTED_WORK_ID,
+    chapter_number: 1,
+    chapter_number_text: '1',
+    chapter_kind: 'regular',
+    volume_number: 1,
+    volume_text: null,
+    title_ru: 'Начало',
+    language: 'ru',
+    page_count: 3,
+    published_at: '2026-02-01T00:00:00Z',
+    reading_source_id: 'src-hosted-img',
+    source_name: 'Hosted Studio',
+    attribution_text: 'Материалы предоставлены Hosted Studio.',
+    reading_mode: 'licensed_hosted',
+    reading_url: null,
+    content_type: 'images',
+    word_count: 0,
+  },
+];
+
+const hostedPageRow = (id: string, pageNumber: number, checksumChar: string) => ({
+  id,
+  chapter_id: HCH_IMG,
+  work_id: HOSTED_WORK_ID,
+  page_number: pageNumber,
+  width: 1,
+  height: 1,
+  format: 'png',
+  byte_size: TINY_PNG.length,
+  checksum_sha256: checksumChar.repeat(64),
+});
+/* Мок отдаёт страницы не по порядку — data-слой сортирует по page_number. */
+const HOSTED_PAGES = [hostedPageRow(HP2, 2, 'b'), hostedPageRow(HP1, 1, 'a'), hostedPageRow(HP3, 3, 'c')];
+const HOSTED_PAGE_BY_ID = new Map(HOSTED_PAGES.map((row) => [row.id, row]));
+/* storage_path есть только в закрытой базовой таблице; в публичное представление он не попадает. */
+const HOSTED_STORAGE_PATHS: Record<string, string> = {
+  [HP1]: 'comics/hosted/neon/001.png',
+  [HP2]: 'comics/hosted/neon/002.png',
+  [HP3]: 'comics/hosted/neon/003.png',
+};
+const HOSTED_VOLUMES = [
+  {
+    id: '88888888-8888-4888-8888-888888888881',
+    work_id: HOSTED_WORK_ID,
+    volume_number: 1,
+    title_ru: 'Том 1. Начало',
+    description_ru: 'Первый том новеллы.',
+    published_at: '2026-02-01',
+  },
+];
 
 /* Порядок в моке намеренно перемешан: страница обязана отсортировать главы сама. */
 const CHAPTERS = [
@@ -191,6 +317,25 @@ function startMockSupabase(): Promise<http.Server> {
       send(401, { message: 'invalid jwt' });
       return;
     }
+    /* Мок приватного bucket comic-pages: POST .../object/sign/... → signedURL; GET по ней → байты PNG. */
+    if (url.pathname.startsWith(SIGN_PREFIX)) {
+      if (req.method === 'POST') {
+        if (req.headers.authorization !== `Bearer ${SERVICE_KEY}`) {
+          send(401, { message: 'service key required' });
+          return;
+        }
+        const objectPath = url.pathname.slice(SIGN_PREFIX.length);
+        send(200, { signedURL: `/object/sign/comic-pages/${objectPath}?token=test-signature` });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'image/png',
+        'content-length': String(TINY_PNG.length),
+        'cache-control': 'no-store',
+      });
+      res.end(TINY_PNG);
+      return;
+    }
     if (!url.pathname.startsWith('/rest/v1/')) {
       send(404, { message: 'not found' });
       return;
@@ -206,7 +351,8 @@ function startMockSupabase(): Promise<http.Server> {
       case 'comic_public_catalog': {
         const slug = eqValue('slug');
         if (slug) {
-          const rows = WORKS.filter((w) => w.slug === slug);
+          /* По slug доступна и hosted-работа; в общий список каталога она не входит. */
+          const rows = ALL_WORKS.filter((w) => w.slug === slug);
           send(200, rows, contentRange(rows));
           return;
         }
@@ -230,6 +376,58 @@ function startMockSupabase(): Promise<http.Server> {
       case 'comic_public_chapters': {
         const workId = eqValue('work_id');
         send(200, workId === WORK_ID ? CHAPTERS : []);
+        return;
+      }
+      case 'comic_public_hosted_chapters': {
+        const rows = eqValue('work_id') === HOSTED_WORK_ID ? HOSTED_CHAPTERS : [];
+        send(200, rows, contentRange(rows));
+        return;
+      }
+      case 'comic_public_volumes': {
+        const rows = eqValue('work_id') === HOSTED_WORK_ID ? HOSTED_VOLUMES : [];
+        send(200, rows, contentRange(rows));
+        return;
+      }
+      case 'comic_public_chapter_pages': {
+        /* Маршрут /api/comics/pages/<id> спрашивает видимость по id страницы. */
+        const id = eqValue('id');
+        if (id) {
+          const row = HOSTED_PAGE_BY_ID.get(id);
+          send(200, row ? [row] : [], contentRange(row ? [row] : []));
+          return;
+        }
+        const rows = eqValue('chapter_id') === HCH_IMG ? [...HOSTED_PAGES].sort((a, b) => a.page_number - b.page_number) : [];
+        send(200, rows, contentRange(rows));
+        return;
+      }
+      case 'comic_public_chapter_texts': {
+        const rows =
+          eqValue('chapter_id') === HCH_TEXT
+            ? [
+                {
+                  chapter_id: HCH_TEXT,
+                  work_id: HOSTED_WORK_ID,
+                  language: 'ru',
+                  format: 'markdown',
+                  content: HOSTED_TEXT_CONTENT,
+                  char_count: HOSTED_TEXT_CONTENT.length,
+                  word_count: HOSTED_TEXT_WORDS,
+                  updated_at: '2026-02-02T00:00:00Z',
+                },
+              ]
+            : [];
+        send(200, rows, contentRange(rows));
+        return;
+      }
+      case 'comic_chapter_pages': {
+        /* Закрытая базовая таблица: только service-ключ (как у маршрута выдачи страницы). */
+        if (req.headers.authorization !== `Bearer ${SERVICE_KEY}`) {
+          send(401, { message: 'service key required' });
+          return;
+        }
+        const id = eqValue('id');
+        const storagePath = HOSTED_STORAGE_PATHS[id];
+        send(200, storagePath ? [{ id, storage_path: storagePath }] : []);
         return;
       }
       case 'comic_public_aliases': {
@@ -327,6 +525,11 @@ test.describe('Comics · локальный режим (основной webServ
     const progress = await request.get('/api/comics/progress');
     expect(progress.status()).toBe(503);
     expect(await progress.json()).toEqual({ error: 'auth_unavailable' });
+
+    // hosted-страница без Supabase env: маршрут выдачи падает закрыто (503)
+    const readerPage = await request.get(`/api/comics/pages/${HP1}`);
+    expect(readerPage.status()).toBe(503);
+    expect(await readerPage.json()).toEqual({ error: 'reader_not_configured' });
   });
 });
 
@@ -344,6 +547,8 @@ test.describe('Comics · читатель на seed-данных (мок Supabas
         NEXT_PUBLIC_SUPABASE_URL: MOCK_BASE,
         NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-anon-key',
         NEXT_PUBLIC_SUPABASE_URL_ANON_KEY: '',
+        /* Серверный ключ маршрута /api/comics/pages/[page] (только для seed-сервера e2e). */
+        SUPABASE_SERVICE_KEY: SERVICE_KEY,
         COMICS_EMBED_FRAME_ORIGINS: '',
       },
       stdio: 'ignore',
@@ -572,5 +777,208 @@ test.describe('Comics · читатель на seed-данных (мок Supabas
     await expect(page.locator('[data-testid="comic-continue"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="comic-chapter-row"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="comic-related-item"]')).toHaveCount(0);
+  });
+
+  test('GB-16 API страницы hosted-главы: 307 на signed URL, байты по редиректу, 404 для скрытой и невалидной', async ({ request }) => {
+    // 1) видимая страница → 307 на короткоживущую signed-ссылку собственного Storage мока
+    const redirect = await request.get(`${SEED_BASE}/api/comics/pages/${HP1}`, { maxRedirects: 0 });
+    expect(redirect.status()).toBe(307);
+    expect(redirect.headers()['location']).toBe(
+      `${MOCK_BASE}${SIGN_PREFIX}comics/hosted/neon/001.png?token=test-signature`,
+    );
+    expect(redirect.headers()['cache-control']).toBe('private, no-store');
+    // Referrer-Policy всего сайта из next.config перекрывает заголовок маршрута; для перехода
+    // на Storage этого достаточно — кросс-доменно уходит только origin, без пути главы.
+    expect(['no-referrer', 'strict-origin-when-cross-origin']).toContain(redirect.headers()['referrer-policy']);
+    expect(redirect.headers()['x-content-type-options']).toBe('nosniff');
+
+    // 2) с переходом по редиректу приходят байты картинки (мок Storage отдаёт PNG)
+    const image = await request.get(`${SEED_BASE}/api/comics/pages/${HP1}`);
+    expect(image.status()).toBe(200);
+    expect(image.headers()['content-type']).toBe('image/png');
+    expect(Buffer.from(await image.body()).equals(TINY_PNG)).toBe(true);
+
+    // 3) страницы нет в публичном представлении (скрытая/чужая) → 404 и запрет кэша
+    const hidden = await request.get(`${SEED_BASE}/api/comics/pages/${HP_HIDDEN}`, { maxRedirects: 0 });
+    expect(hidden.status()).toBe(404);
+    expect(hidden.headers()['cache-control']).toBe('no-store');
+    expect(await hidden.json()).toEqual({ error: 'page_not_found' });
+
+    // 4) невалидный id → 404 без обращения к Storage
+    const bad = await request.get(`${SEED_BASE}/api/comics/pages/not-a-uuid`, { maxRedirects: 0 });
+    expect(bad.status()).toBe(404);
+    expect(await bad.json()).toEqual({ error: 'page_not_found' });
+  });
+
+  test('GB-16 карточка hosted-новеллы: том, главы с изображениями и текстом в порядке чтения', async ({ page }) => {
+    await page.goto(`${SEED_BASE}/comics/hosted-neon`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('h1.comic-detail__title')).toHaveText('Хостовая новелла');
+    await expect(page.locator('.comics-chips')).toContainText('Ранобэ');
+    await expect(page.locator('[data-testid="comics-unavailable"]')).toHaveCount(0);
+
+    // hosted-главы (изображения + текст) в одном списке, отсортированы, с метками контента
+    const rows = page.locator('[data-testid="comic-chapter-row"]');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('Глава 1');
+    await expect(rows.nth(0)).toContainText('Начало');
+    await expect(rows.nth(0)).toContainText('3 стр.');
+    await expect(rows.nth(1)).toContainText('Глава 2');
+    await expect(rows.nth(1)).toContainText('19 слов');
+
+    // том из comic_public_volumes: заголовок с номером и названием
+    const volume = page.locator('[data-testid="comic-volume-header"]');
+    await expect(volume).toHaveCount(1);
+    await expect(volume).toContainText('Том 1');
+    await expect(volume).toContainText('Том 1. Начало');
+
+    // гость: кнопка «Начать чтение» ведёт на первую hosted-главу
+    await expect(page.locator('[data-testid="comic-list-login-hint"]')).toBeVisible();
+    const cont = page.locator('[data-testid="comic-continue"]');
+    await expect(cont).toHaveText('Начать чтение');
+    await expect(cont).toHaveAttribute('href', `/comics/hosted-neon/${HCH_IMG}`);
+
+    // hosted-работа не просочилась в общий список каталога (там по-прежнему две работы)
+    await page.goto(`${SEED_BASE}/comics`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-testid="comic-card"]')).toHaveCount(2);
+  });
+
+  /* Браузерные hosted-сценарии: мок Storage отвечает по http://127.0.0.1, а CSP сайта
+     разрешает img-src только 'self' и https: — поэтому здесь CSP обходится средствами
+     Playwright. Сама политика сайта не меняется: продовые signed-URL Supabase идут по https. */
+  test.describe('hosted-читалка в браузере', () => {
+    test.use({ bypassCSP: true });
+
+    test('GB-16 hosted-глава с изображениями: счётчик, листание, переход по номеру, финал и следующая глава', async ({ page }) => {
+      await page.goto(`${SEED_BASE}/comics/hosted-neon/${HCH_IMG}`, { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('[data-testid="comic-reader-title"]')).toHaveText('Глава 1 — Начало');
+      await expect(page.locator('.comic-reader-head__meta')).toContainText('Том 1');
+      await expect(page.locator('.comic-reader-head__meta')).toContainText('3 стр.');
+      await expect(page.locator('[data-testid="comic-hosted-reader"]')).toHaveAttribute('data-content-type', 'images');
+
+      // hosted-глава не показывает внешних кнопок/iframe
+      await expect(page.locator('[data-testid="comic-read-external"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-embed-frame"]')).toHaveCount(0);
+      await expect(page.locator('iframe')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-attribution"]')).toHaveText('Материалы предоставлены Hosted Studio.');
+
+      const counter = page.locator('[data-testid="comic-hosted-counter"]');
+      const image = page.locator('[data-testid="comic-hosted-page"]');
+      const prev = page.locator('[data-testid="comic-hosted-prev"]');
+      const next = page.locator('[data-testid="comic-hosted-next"]');
+      await expect(counter).toHaveText('Стр. 1 из 3');
+      await expect(image).toHaveAttribute('src', `/api/comics/pages/${HP1}`);
+      await expect(image).toHaveAttribute('alt', 'Глава 1, страница 1 из 3');
+      await expect(image).toHaveAttribute('width', '1');
+      await expect(image).toHaveAttribute('height', '1');
+      // картинка реально загрузилась через 307 → signed URL (naturalWidth > 0), ошибки нет
+      await expect.poll(async () => image.evaluate((el) => {
+        const img = el as unknown as { complete: boolean; naturalWidth: number };
+        return img.complete && img.naturalWidth > 0;
+      })).toBe(true);
+      await expect(page.locator('[data-testid="comic-hosted-page-error"]')).toHaveCount(0);
+      await expect(prev).toBeDisabled();
+      await expect(next).toBeEnabled();
+      await expect(page.locator('[data-testid="comic-hosted-end"]')).toHaveCount(0);
+
+      // листание вперёд: страница 2
+      await next.click();
+      await expect(counter).toHaveText('Стр. 2 из 3');
+      await expect(image).toHaveAttribute('src', `/api/comics/pages/${HP2}`);
+      await expect(image).toHaveAttribute('alt', 'Глава 1, страница 2 из 3');
+      await expect(prev).toBeEnabled();
+      await expect.poll(async () => image.evaluate((el) => {
+        const img = el as unknown as { complete: boolean; naturalWidth: number };
+        return img.complete && img.naturalWidth > 0;
+      })).toBe(true);
+      await expect(page.locator('[data-testid="comic-hosted-end"]')).toHaveCount(0);
+
+      // переход по номеру: последняя страница (3)
+      await page.locator('[data-testid="comic-hosted-page-input"]').fill('3');
+      await page.locator('[data-testid="comic-hosted-go"]').click();
+      await expect(counter).toHaveText('Стр. 3 из 3');
+      await expect(image).toHaveAttribute('src', `/api/comics/pages/${HP3}`);
+      await expect(next).toBeDisabled();
+      await expect.poll(async () => image.evaluate((el) => {
+        const img = el as unknown as { complete: boolean; naturalWidth: number };
+        return img.complete && img.naturalWidth > 0;
+      })).toBe(true);
+      await expect(page.locator('[data-testid="comic-hosted-page-error"]')).toHaveCount(0);
+
+      // конец главы: панель финала и переход к следующей hosted-главе (текстовой)
+      const end = page.locator('[data-testid="comic-hosted-end"]');
+      await expect(end).toBeVisible();
+      await expect(end).toContainText('Вы дочитали главу до конца.');
+      // гость: мёртвой кнопки отметки нет, вместо неё — вход с возвратом на эту главу
+      await expect(page.locator('[data-testid="comic-mark-read"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-login-hint"] a')).toHaveAttribute(
+        'href',
+        `/auth?next=/comics/hosted-neon/${HCH_IMG}`,
+      );
+      const nextChapter = page.locator('[data-testid="comic-hosted-next-chapter"]');
+      await expect(nextChapter).toHaveText('Читать: Глава 2');
+      await expect(nextChapter).toHaveAttribute('href', `/comics/hosted-neon/${HCH_TEXT}`);
+
+      // «назад» с последней страницы возвращает на 2-ю
+      await prev.click();
+      await expect(counter).toHaveText('Стр. 2 из 3');
+      await page.locator('[data-testid="comic-hosted-page-input"]').fill('3');
+      await page.locator('[data-testid="comic-hosted-go"]').click();
+      await expect(counter).toHaveText('Стр. 3 из 3');
+
+      await nextChapter.click();
+      await page.waitForURL((u) => u.pathname === `/comics/hosted-neon/${HCH_TEXT}`);
+      await expect(page.locator('[data-testid="comic-reader-title"]')).toHaveText('Глава 2');
+      await expect(page.locator('[data-testid="comic-hosted-reader"]')).toHaveAttribute('data-content-type', 'text');
+    });
+
+    test('GB-16 hosted-текстовая глава (новелла): безопасный рендер блоков, мета слов, гость и соседи', async ({ page }) => {
+      await page.goto(`${SEED_BASE}/comics/hosted-neon/${HCH_TEXT}`, { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('[data-testid="comic-reader-title"]')).toHaveText('Глава 2');
+      await expect(page.locator('.comic-reader-head__meta')).toContainText('Том 1');
+      await expect(page.locator('.comic-reader-head__meta')).toContainText('19 слов');
+      await expect(page.locator('[data-testid="comic-hosted-reader"]')).toHaveAttribute('data-content-type', 'text');
+
+      // мета: слова и знаки из comic_public_chapter_texts
+      await expect(page.locator('[data-testid="comic-text-meta"]')).toHaveText('19 слов · 99 знаков');
+
+      // markdown разобран на безопасные блоки: заголовок, абзац, цитата, список
+      const text = page.locator('[data-testid="comic-hosted-text-reader"]');
+      await expect(text.locator('h2.comic-text__heading')).toHaveText('Глава 2. Встреча');
+      await expect(text.locator('p.comic-text__paragraph')).toHaveText('Первый абзац текста второй главы.');
+      await expect(text.locator('blockquote.comic-text__quote')).toContainText('Цитата из главы.');
+      await expect(text.locator('ul.comic-text__list li')).toHaveText(['Пункт один', 'Пункт два']);
+      await expect(text.locator('h3, h4, h5, h6, ol, hr')).toHaveCount(0);
+      // сырой markdown/HTML-разметки в тексте нет
+      await expect(text).not.toContainText('# Глава');
+      await expect(text).not.toContainText('> Цитата');
+      await expect(text.locator('script, style, [onerror]')).toHaveCount(0);
+
+      // hosted-текст: внешних кнопок и iframe нет, атрибуция-фолбэк по source_name
+      await expect(page.locator('[data-testid="comic-read-external"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-embed-frame"]')).toHaveCount(0);
+      await expect(page.locator('iframe')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-attribution"]')).toHaveText('Источник: Hosted Text.');
+
+      // гость читает текст свободно: подсказка о входе, кнопки отметки нет, следующей главы нет
+      await expect(page.locator('[data-testid="comic-hosted-end"]')).toBeVisible();
+      await expect(page.locator('[data-testid="comic-login-hint"] a')).toHaveAttribute(
+        'href',
+        `/auth?next=/comics/hosted-neon/${HCH_TEXT}`,
+      );
+      await expect(page.locator('[data-testid="comic-mark-read"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-hosted-next-chapter"]')).toHaveCount(0);
+
+      // соседи: назад — hosted-глава с изображениями, вперёд ничего
+      await expect(page.locator('[data-testid="comic-next"]')).toHaveCount(0);
+      const prev = page.locator('[data-testid="comic-prev"]');
+      await expect(prev).toHaveAttribute('href', `/comics/hosted-neon/${HCH_IMG}`);
+      await expect(prev).toContainText('Глава 1');
+      await expect(page.locator('.comic-reader__nav a', { hasText: 'Все главы' })).toHaveAttribute('href', '/comics/hosted-neon');
+
+      await prev.click();
+      await page.waitForURL((u) => u.pathname === `/comics/hosted-neon/${HCH_IMG}`);
+      await expect(page.locator('[data-testid="comic-hosted-reader"]')).toHaveAttribute('data-content-type', 'images');
+      await expect(page.locator('[data-testid="comic-hosted-counter"]')).toHaveText('Стр. 1 из 3');
+    });
   });
 });

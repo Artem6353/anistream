@@ -3,11 +3,15 @@ import type {
   ComicAlias,
   ComicCatalogItem,
   ComicChapter,
+  ComicChapterContentType,
+  ComicChapterPage,
+  ComicChapterText,
   ComicChapterView,
   ComicCredit,
   ComicDetail,
   ComicProgressItem,
   ComicRelation,
+  ComicVolume,
   ComicWork,
   ComicsFacets,
   ComicsListParams,
@@ -18,8 +22,12 @@ import {
   buildComicAdaptationTitlesQuery,
   buildComicAdaptationsQuery,
   buildComicAliasesQuery,
+  buildComicChapterPagesQuery,
+  buildComicChapterTextQuery,
   buildComicChaptersByWorkQuery,
   buildComicCreditsQuery,
+  buildComicHostedChaptersByWorkQuery,
+  buildComicVolumesQuery,
   buildComicGenresFacetQuery,
   buildComicKindsFacetQuery,
   buildComicRelationsQuery,
@@ -174,15 +182,28 @@ export function normalizeComicChapter(row: unknown): ComicChapter | null {
   const workId = str(row.work_id);
   if (!id || !workId) return null;
   const rawMode = str(row.reading_mode);
-  const mode = rawMode === 'permitted_embed' ? 'permitted_embed' : rawMode === 'external_link' ? 'external_link' : '';
+  const mode =
+    rawMode === 'permitted_embed'
+      ? 'permitted_embed'
+      : rawMode === 'external_link'
+        ? 'external_link'
+        : rawMode === 'licensed_hosted'
+          ? 'licensed_hosted'
+          : '';
   const rawUrl = strOrNull(row.reading_url);
+  const rawContentType = str(row.content_type);
+  /* content_type имеет смысл только у hosted-глав: для внешних режимов — null. */
+  const contentType: ComicChapterContentType | null =
+    mode === 'licensed_hosted' && (rawContentType === 'images' || rawContentType === 'text') ? rawContentType : null;
+  const hostedText = mode === 'licensed_hosted' && contentType === 'text';
+  const external = mode === 'external_link' || mode === 'permitted_embed';
   return {
     id,
     work_id: workId,
     chapter_number: numOrNull(row.chapter_number),
     chapter_number_text: str(row.chapter_number_text) || String(numOrNull(row.chapter_number) ?? ''),
     chapter_kind: str(row.chapter_kind) || 'regular',
-    volume_number: intOrNull(row.volume_number),
+    volume_number: numOrNull(row.volume_number),
     volume_text: strOrNull(row.volume_text),
     title_ru: strOrNull(row.title_ru),
     language: str(row.language) || 'ru',
@@ -192,8 +213,77 @@ export function normalizeComicChapter(row: unknown): ComicChapter | null {
     source_name: strOrNull(row.source_name),
     attribution_text: strOrNull(row.attribution_text),
     reading_mode: mode,
-    /* Только https и только для известного режима: иначе ссылки чтения нет. */
-    reading_url: mode && isHttpsUrl(rawUrl) ? rawUrl : null,
+    /* Только https и только для внешнего режима: hosted-глава ссылок на источник не имеет. */
+    reading_url: external && isHttpsUrl(rawUrl) ? rawUrl : null,
+    content_type: contentType,
+    word_count: hostedText ? Math.max(0, intOrNull(row.word_count) ?? 0) : null,
+  };
+}
+
+export function normalizeComicVolume(row: unknown): ComicVolume | null {
+  if (!isRecord(row)) return null;
+  const id = str(row.id);
+  const workId = str(row.work_id);
+  const number = numOrNull(row.volume_number);
+  if (!id || !workId || number === null || number <= 0) return null;
+  return {
+    id,
+    work_id: workId,
+    volume_number: number,
+    title_ru: strOrNull(row.title_ru),
+    description_ru: strOrNull(row.description_ru),
+    published_at: strOrNull(row.published_at),
+  };
+}
+
+export function normalizeComicChapterPage(row: unknown): ComicChapterPage | null {
+  if (!isRecord(row)) return null;
+  const id = str(row.id);
+  const chapterId = str(row.chapter_id);
+  const pageNumber = intOrNull(row.page_number);
+  const width = intOrNull(row.width);
+  const height = intOrNull(row.height);
+  const byteSize = intOrNull(row.byte_size);
+  const format = str(row.format);
+  const checksum = str(row.checksum_sha256);
+  if (!id || !chapterId || pageNumber === null || pageNumber < 1) return null;
+  if (width === null || width < 1 || height === null || height < 1) return null;
+  if (format !== 'webp' && format !== 'avif' && format !== 'jpeg' && format !== 'png') return null;
+  if (byteSize === null || byteSize < 1) return null;
+  if (!/^[a-f0-9]{64}$/.test(checksum)) return null;
+  return {
+    id,
+    chapter_id: chapterId,
+    page_number: pageNumber,
+    width,
+    height,
+    format,
+    byte_size: byteSize,
+    checksum_sha256: checksum,
+  };
+}
+
+export function normalizeComicChapterText(row: unknown): ComicChapterText | null {
+  if (!isRecord(row)) return null;
+  const chapterId = str(row.chapter_id);
+  const workId = str(row.work_id);
+  const content = str(row.content);
+  const language = str(row.language);
+  const format = str(row.format);
+  if (!chapterId || !workId || !content.trim()) return null;
+  /* Тексты только на русском: неожиданный язык — отбрасываем (fail-closed). */
+  if (language !== 'ru') return null;
+  if (format !== 'markdown' && format !== 'plain') return null;
+  const computedWords = content.trim().split(/\s+/).filter(Boolean).length;
+  return {
+    chapter_id: chapterId,
+    work_id: workId,
+    language,
+    format,
+    content,
+    char_count: Math.max(0, intOrNull(row.char_count) ?? content.length),
+    word_count: Math.max(0, intOrNull(row.word_count) ?? computedWords),
+    updated_at: strOrNull(row.updated_at),
   };
 }
 
@@ -350,13 +440,34 @@ const EMPTY_DETAIL: ComicDetail = {
   available: false,
   work: null,
   chapters: [],
+  volumes: [],
   aliases: [],
   credits: [],
   relations: [],
   adaptations: [],
 };
 
-/** Карточка работы: каталог-строка + главы + алиасы + авторы + связи + адаптации. */
+/**
+ * Главы работы = внешние (comic_public_chapters: external_link/permitted_embed)
+ * + hosted (comic_public_hosted_chapters: licensed_hosted, изображения или текст),
+ * слитые и отсортированные в едином порядке чтения. Дубликаты по id отбрасываются
+ * в пользу hosted-записи.
+ */
+function mergeChapters(externalRes: RestResult<unknown>, hostedRes: RestResult<unknown>): ComicChapter[] {
+  const hosted = typedRows(hostedRes, normalizeComicChapter);
+  const seen = new Set(hosted.map((c) => c.id));
+  const external = typedRows(externalRes, normalizeComicChapter).filter((c) => !seen.has(c.id));
+  return sortComicChapters([...external, ...hosted]);
+}
+
+async function fetchWorkChapters(workId: string): Promise<[RestResult<unknown>, RestResult<unknown>]> {
+  return Promise.all([
+    restGet<unknown[]>(`comic_public_chapters?${buildComicChaptersByWorkQuery(workId)}`),
+    restGet<unknown[]>(`comic_public_hosted_chapters?${buildComicHostedChaptersByWorkQuery(workId)}`),
+  ]);
+}
+
+/** Карточка работы: каталог-строка + главы + тома + алиасы + авторы + связи + адаптации. */
 export async function getComicDetail(slug: string): Promise<ComicDetail> {
   if (!isValidComicSlug(slug)) return { ...EMPTY_DETAIL, available: true };
   const workRes = await restGet<unknown[]>(`comic_public_catalog?${buildComicWorkBySlugQuery(slug)}`);
@@ -364,21 +475,23 @@ export async function getComicDetail(slug: string): Promise<ComicDetail> {
   const work = workRes.data.length ? normalizeComicCatalogItem(workRes.data[0]) : null;
   if (!work) return { ...EMPTY_DETAIL, available: true };
 
-  const [chaptersRes, aliasesRes, creditsRes, relationsRes, adaptationsRes] = await Promise.all([
-    restGet<unknown[]>(`comic_public_chapters?${buildComicChaptersByWorkQuery(work.id)}`),
+  const [chaptersRes, hostedChaptersRes] = await fetchWorkChapters(work.id);
+  const [volumesRes, aliasesRes, creditsRes, relationsRes, adaptationsRes] = await Promise.all([
+    restGet<unknown[]>(`comic_public_volumes?${buildComicVolumesQuery(work.id)}`),
     restGet<unknown[]>(`comic_public_aliases?${buildComicAliasesQuery(work.id)}`),
     restGet<unknown[]>(`comic_public_credits?${buildComicCreditsQuery(work.id)}`),
     restGet<unknown[]>(`comic_public_relations?${buildComicRelationsQuery(work.id)}`),
     restGet<unknown[]>(`comic_public_adaptations?${buildComicAdaptationsQuery(work.id)}`),
   ]);
 
-  const chapters = sortComicChapters(typedRows(chaptersRes, normalizeComicChapter));
+  const chapters = mergeChapters(chaptersRes, hostedChaptersRes);
+  const volumes = typedRows(volumesRes, normalizeComicVolume).sort((a, b) => a.volume_number - b.volume_number);
   const aliases = typedRows(aliasesRes, normalizeComicAlias);
   const credits = typedRows(creditsRes, normalizeComicCredit);
   const relations = typedRows(relationsRes, normalizeComicRelation);
   const adaptations = adaptationsRes.ok && Array.isArray(adaptationsRes.data) ? await resolveAdaptations(adaptationsRes.data) : [];
 
-  return { available: true, work, chapters, aliases, credits, relations, adaptations };
+  return { available: true, work, chapters, volumes, aliases, credits, relations, adaptations };
 }
 
 const EMPTY_CHAPTER_VIEW: ComicChapterView = { available: false, work: null, chapter: null, prev: null, next: null };
@@ -394,8 +507,8 @@ export async function getComicChapter(slug: string, chapterId: string): Promise<
   const work = workRes.data.length ? normalizeComicCatalogItem(workRes.data[0]) : null;
   if (!work) return { ...EMPTY_CHAPTER_VIEW, available: true };
 
-  const chaptersRes = await restGet<unknown[]>(`comic_public_chapters?${buildComicChaptersByWorkQuery(work.id)}`);
-  const chapters = sortComicChapters(typedRows(chaptersRes, normalizeComicChapter));
+  const [chaptersRes, hostedChaptersRes] = await fetchWorkChapters(work.id);
+  const chapters = mergeChapters(chaptersRes, hostedChaptersRes);
   const idx = chapters.findIndex((c) => c.id === chapterId);
   if (idx === -1) return { available: true, work, chapter: null, prev: null, next: null };
   return {
@@ -405,6 +518,28 @@ export async function getComicChapter(slug: string, chapterId: string): Promise<
     prev: idx > 0 ? chapters[idx - 1] : null,
     next: idx < chapters.length - 1 ? chapters[idx + 1] : null,
   };
+}
+
+/**
+ * Страницы hosted-главы (изображения) в порядке page_number ASC. Читаются
+ * ТОЛЬКО из comic_public_chapter_pages (без storage_path): сам файл отдаёт
+ * серверный маршрут /api/comics/pages/[page] по короткоживущей signed-ссылке.
+ * Пустой массив — глава не видна, страниц нет или Supabase недоступен.
+ */
+export async function getComicChapterPages(chapterId: string): Promise<ComicChapterPage[]> {
+  if (!isUuid(chapterId)) return [];
+  const res = await restGet<unknown[]>(`comic_public_chapter_pages?${buildComicChapterPagesQuery(chapterId)}`);
+  return typedRows(res, normalizeComicChapterPage).sort((a, b) => a.page_number - b.page_number);
+}
+
+/**
+ * Текст hosted-главы/новеллы (только ru) из comic_public_chapter_texts.
+ * null — глава не видна, текста нет или Supabase недоступен.
+ */
+export async function getComicChapterText(chapterId: string): Promise<ComicChapterText | null> {
+  if (!isUuid(chapterId)) return null;
+  const res = await restGet<unknown[]>(`comic_public_chapter_texts?${buildComicChapterTextQuery(chapterId)}`);
+  return typedRows(res, normalizeComicChapterText)[0] ?? null;
 }
 
 /** Allowlist embed-origin'ов из env (тот же, что попадает в CSP frame-src). */

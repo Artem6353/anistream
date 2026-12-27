@@ -4,7 +4,11 @@ import {
   COMICS_MAX_QUERY_LENGTH,
   COMICS_PAGE_SIZE,
   buildComicAdaptationTitlesQuery,
+  buildComicChapterPagesQuery,
+  buildComicChapterTextQuery,
   buildComicChaptersByWorkQuery,
+  buildComicHostedChaptersByWorkQuery,
+  buildComicVolumesQuery,
   buildComicWorkBySlugQuery,
   buildComicsListQuery,
   comicsPagination,
@@ -18,15 +22,22 @@ import {
   sortComicChapters,
 } from '@/lib/comics/query';
 import {
+  comicChapterContentLabel,
   comicChapterKindLabel,
   comicChapterLabel,
+  comicCharCountLabel,
   comicGenreLabel,
   comicKindLabel,
+  comicNumberLabel,
   comicReleaseLabel,
   comicRoleLabel,
   comicStatusLabel,
+  comicVolumeLabel,
+  comicVolumeNumberLabel,
+  comicWordCountLabel,
 } from '@/lib/comics/labels';
 import { isAllowedEmbedUrl, parseEmbedOrigins } from '@/lib/comics/embed';
+import { parseComicText } from '@/lib/comics/text';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
 
@@ -51,10 +62,14 @@ describe('comics/query: валидация значений', () => {
     expect(isValidComicSlug('')).toBe(false);
   });
 
-  it('isComicKind знает только 6 публичных типов', () => {
+  it('isComicKind знает публичные типы, включая текстовые (GB-16: novel, light_novel, web_novel)', () => {
     expect(isComicKind('manga')).toBe(true);
     expect(isComicKind('one_shot')).toBe(true);
+    expect(isComicKind('novel')).toBe(true);
+    expect(isComicKind('light_novel')).toBe(true);
+    expect(isComicKind('web_novel')).toBe(true);
     expect(isComicKind('manhwa2')).toBe(false);
+    expect(isComicKind('book')).toBe(false);
     expect(isComicKind('')).toBe(false);
   });
 });
@@ -235,5 +250,136 @@ describe('comics/labels и comics/embed', () => {
     expect(isAllowedEmbedUrl('not a url', origins)).toBe(false);
     expect(isAllowedEmbedUrl('https://reader.example.com/ch/1', [])).toBe(false);
     expect(isAllowedEmbedUrl(null, origins)).toBe(false);
+  });
+});
+
+describe('comics/query: GB-16 запросы hosted-модели', () => {
+  it('buildComicHostedChaptersByWorkQuery: content_type/word_count, порядок чтения, limit 500', () => {
+    const qs = new URLSearchParams(buildComicHostedChaptersByWorkQuery(UUID));
+    expect(qs.get('work_id')).toBe(`eq.${UUID}`);
+    expect(qs.get('select')).toContain('reading_mode');
+    expect(qs.get('select')).toContain('content_type');
+    expect(qs.get('select')).toContain('word_count');
+    expect(qs.get('order')).toBe('chapter_number.asc.nullslast,chapter_number_text.asc');
+    expect(qs.get('limit')).toBe('500');
+  });
+
+  it('buildComicVolumesQuery: только публичные колонки томов, order volume_number.asc', () => {
+    const qs = new URLSearchParams(buildComicVolumesQuery(UUID));
+    expect(qs.get('work_id')).toBe(`eq.${UUID}`);
+    expect(qs.get('select')).toBe('id,work_id,volume_number,title_ru,description_ru,published_at');
+    expect(qs.get('order')).toBe('volume_number.asc');
+    expect(qs.get('limit')).toBe('500');
+  });
+
+  it('buildComicChapterPagesQuery: без storage_path, page_number.asc, limit 5000', () => {
+    const qs = new URLSearchParams(buildComicChapterPagesQuery(UUID));
+    expect(qs.get('chapter_id')).toBe(`eq.${UUID}`);
+    expect(qs.get('select')).toContain('page_number');
+    expect(qs.get('select')).toContain('checksum_sha256');
+    expect(qs.get('select')).not.toContain('storage_path');
+    expect(qs.get('order')).toBe('page_number.asc');
+    expect(qs.get('limit')).toBe('5000');
+  });
+
+  it('buildComicChapterTextQuery: одна строка на главу, content/language/format', () => {
+    const qs = new URLSearchParams(buildComicChapterTextQuery(UUID));
+    expect(qs.get('chapter_id')).toBe(`eq.${UUID}`);
+    expect(qs.get('select')).toContain('content');
+    expect(qs.get('select')).toContain('language');
+    expect(qs.get('select')).toContain('format');
+    expect(qs.get('limit')).toBe('1');
+  });
+});
+
+describe('comics/labels: GB-16 подписи томов и объёмов', () => {
+  it('comicNumberLabel / comicWordCountLabel / comicCharCountLabel: разряды и склонения', () => {
+    expect(comicNumberLabel(0)).toBe('0');
+    expect(comicNumberLabel(1234567)).toBe('1 234 567');
+    expect(comicNumberLabel(Number.NaN)).toBe('0');
+    expect(comicWordCountLabel(1)).toBe('1 слово');
+    expect(comicWordCountLabel(2)).toBe('2 слова');
+    expect(comicWordCountLabel(5)).toBe('5 слов');
+    expect(comicWordCountLabel(11)).toBe('11 слов');
+    expect(comicWordCountLabel(21)).toBe('21 слово');
+    expect(comicWordCountLabel(12345)).toBe('12 345 слов');
+    expect(comicWordCountLabel(-3)).toBe('0 слов');
+    expect(comicCharCountLabel(1)).toBe('1 знак');
+    expect(comicCharCountLabel(2)).toBe('2 знака');
+    expect(comicCharCountLabel(12)).toBe('12 знаков');
+  });
+
+  it('comicVolumeLabel / comicVolumeNumberLabel: без хвостовых нулей, неположительные → пусто', () => {
+    expect(comicVolumeNumberLabel(1)).toBe('1');
+    expect(comicVolumeNumberLabel(1.5)).toBe('1.5');
+    expect(comicVolumeNumberLabel(1.5)).toBe('1.5');
+    expect(comicVolumeNumberLabel(0)).toBe('');
+    expect(comicVolumeNumberLabel(-1)).toBe('');
+    expect(comicVolumeLabel(2)).toBe('Том 2');
+    expect(comicVolumeLabel(0)).toBe('');
+  });
+
+  it('comicChapterContentLabel: hosted-текст показывает слова, остальные — страницы', () => {
+    expect(comicChapterContentLabel({ reading_mode: 'licensed_hosted', content_type: 'text', word_count: 1500, page_count: 12 })).toBe(
+      '1 500 слов',
+    );
+    expect(comicChapterContentLabel({ reading_mode: 'licensed_hosted', content_type: 'text', word_count: 0, page_count: 12 })).toBe('');
+    expect(comicChapterContentLabel({ reading_mode: 'licensed_hosted', content_type: 'images', page_count: 18 })).toBe('18 стр.');
+    expect(comicChapterContentLabel({ reading_mode: 'external_link', content_type: 'text', word_count: 100, page_count: 30 })).toBe('30 стр.');
+    expect(comicChapterContentLabel({ reading_mode: 'external_link', page_count: 0 })).toBe('');
+    expect(comicChapterContentLabel({})).toBe('');
+  });
+});
+
+describe('comics/text: parseComicText', () => {
+  it('пустой и пробельный текст → []', () => {
+    expect(parseComicText('', 'markdown')).toEqual([]);
+    expect(parseComicText('   \n\n  ', 'plain')).toEqual([]);
+  });
+
+  it('markdown: заголовки (h2..h6), абзацы, цитата, списки, разделитель', () => {
+    const md = [
+      '# Заголовок главы',
+      '',
+      'Первый абзац\nс переносом строки.',
+      '',
+      '> Цитата первая\n> Цитата вторая',
+      '',
+      '- пункт раз\n- пункт два',
+      '',
+      '1. первый\n2. второй',
+      '',
+      '---',
+      '',
+      '###### Мелкий заголовок',
+    ].join('\n');
+    expect(parseComicText(md, 'markdown')).toEqual([
+      { type: 'heading', level: 2, text: 'Заголовок главы' },
+      { type: 'paragraph', text: 'Первый абзац с переносом строки.' },
+      { type: 'quote', text: 'Цитата первая Цитата вторая' },
+      { type: 'list', ordered: false, items: ['пункт раз', 'пункт два'] },
+      { type: 'list', ordered: true, items: ['первый', 'второй'] },
+      { type: 'divider' },
+      { type: 'heading', level: 6, text: 'Мелкий заголовок' },
+    ]);
+  });
+
+  it('markdown: сырой HTML остаётся текстом абзаца (без dangerouslySetInnerHTML)', () => {
+    const blocks = parseComicText('<script>alert(1)</script>', 'markdown');
+    expect(blocks).toEqual([{ type: 'paragraph', text: '<script>alert(1)</script>' }]);
+  });
+
+  it('plain: любые строки — абзацы, markdown-разметка не интерпретируется', () => {
+    expect(parseComicText('# Не заголовок\n\n- не список\n\n---', 'plain')).toEqual([
+      { type: 'paragraph', text: '# Не заголовок' },
+      { type: 'paragraph', text: '- не список' },
+      { type: 'paragraph', text: '---' },
+    ]);
+  });
+
+  it('markdown: смешанный список и одиночный # без текста не ломают разбор', () => {
+    expect(parseComicText('- a\n1. b', 'markdown')).toEqual([{ type: 'paragraph', text: '- a 1. b' }]);
+    expect(parseComicText('#', 'markdown')).toEqual([{ type: 'paragraph', text: '#' }]);
+    expect(parseComicText('#not-a-heading', 'markdown')).toEqual([{ type: 'paragraph', text: '#not-a-heading' }]);
   });
 });

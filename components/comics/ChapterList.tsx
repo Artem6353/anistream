@@ -2,11 +2,15 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { comicChapterLabel } from '@/lib/comics/labels';
-import type { ComicChapter, ComicProgressItem } from '@/lib/comics/types';
+import { comicChapterContentLabel, comicChapterLabel, comicVolumeLabel } from '@/lib/comics/labels';
+import type { ComicChapter, ComicProgressItem, ComicVolume } from '@/lib/comics/types';
 
 /**
  * Список глав работы + кнопка «Продолжить чтение».
+ *
+ * Главы разных режимов (внешние, embed, hosted-изображения, hosted-текст)
+ * показываются единым списком в порядке чтения и группируются по томам
+ * (comic_public_volumes: номер тома + название).
  *
  * Прогресс (user_comic_progress) тянется с /api/comics/progress после монтирования:
  *   - гость (401/503) получает подсказку «Войдите, чтобы сохранять прогресс» и
@@ -24,14 +28,20 @@ type ProgressState =
 interface Props {
   slug: string;
   chapters: ComicChapter[];
+  /** Тома работы (comic_public_volumes); без них заголовки томов строятся по номеру главы. */
+  volumes?: ComicVolume[];
 }
 
 function chapterVolume(ch: ComicChapter): string {
   if (ch.volume_text && ch.volume_text.trim()) return ch.volume_text.trim();
-  return typeof ch.volume_number === 'number' ? `Том ${ch.volume_number}` : '';
+  return typeof ch.volume_number === 'number' ? comicVolumeLabel(ch.volume_number) : '';
 }
 
-export function ChapterList({ slug, chapters }: Props) {
+type ChapterRow =
+  | { kind: 'volume'; key: string; number: number; title: string | null }
+  | { kind: 'chapter'; chapter: ComicChapter };
+
+export function ChapterList({ slug, chapters, volumes = [] }: Props) {
   const [state, setState] = useState<ProgressState>({ status: 'loading' });
 
   useEffect(() => {
@@ -63,6 +73,26 @@ export function ChapterList({ slug, chapters }: Props) {
   }, []);
 
   const byChapter = state.status === 'ready' ? state.byChapter : null;
+
+  /* Группировка по томам: заголовок тома один раз перед его главами (по порядку чтения). */
+  const rows = useMemo<ChapterRow[]>(() => {
+    const titles = new Map<number, string>();
+    for (const v of volumes) {
+      const title = v.title_ru?.trim();
+      if (title) titles.set(v.volume_number, title);
+    }
+    const out: ChapterRow[] = [];
+    let current: number | null | undefined;
+    for (const ch of chapters) {
+      const volumeNumber = typeof ch.volume_number === 'number' ? ch.volume_number : null;
+      if (volumeNumber !== null && volumeNumber !== current) {
+        out.push({ kind: 'volume', key: `volume-${volumeNumber}`, number: volumeNumber, title: titles.get(volumeNumber) ?? null });
+      }
+      current = volumeNumber;
+      out.push({ kind: 'chapter', chapter: ch });
+    }
+    return out;
+  }, [chapters, volumes]);
 
   const target = useMemo(() => {
     if (!chapters.length) return null;
@@ -112,14 +142,20 @@ export function ChapterList({ slug, chapters }: Props) {
 
       {chapters.length ? (
         <ul className="comic-chapter-list">
-          {chapters.map((ch) => {
+          {rows.map((row) => {
+            if (row.kind === 'volume') {
+              return (
+                <li key={row.key} className="comic-volume" data-testid="comic-volume-header">
+                  <span className="comic-volume__num">{comicVolumeLabel(row.number)}</span>
+                  {row.title ? <span className="comic-volume__title">{row.title}</span> : null}
+                </li>
+              );
+            }
+            const ch = row.chapter;
             const p = byChapter?.get(ch.id) ?? null;
             const vol = chapterVolume(ch);
-            const meta = [
-              vol,
-              typeof ch.page_count === 'number' && ch.page_count > 0 ? `${ch.page_count} стр.` : '',
-              ch.language ? ch.language.toUpperCase() : '',
-            ].filter(Boolean);
+            const meta = [vol, comicChapterContentLabel(ch), ch.language ? ch.language.toUpperCase() : ''].filter(Boolean);
+            const isTextChapter = ch.reading_mode === 'licensed_hosted' && ch.content_type === 'text';
             return (
               <li key={ch.id} className="comic-chapter" data-testid="comic-chapter-row">
                 <Link className="comic-chapter__link" href={`/comics/${slug}/${ch.id}`}>
@@ -129,7 +165,7 @@ export function ChapterList({ slug, chapters }: Props) {
                 </Link>
                 {p?.completed ? <span className="comic-chapter__badge is-done">Прочитано</span> : null}
                 {p && !p.completed && p.page > 0 ? (
-                  <span className="comic-chapter__badge">Стр. {p.page}</span>
+                  <span className="comic-chapter__badge">{isTextChapter ? 'Читается' : `Стр. ${p.page}`}</span>
                 ) : null}
               </li>
             );
