@@ -41,6 +41,9 @@ export const LIMITS: { prefix: string; limit: number }[] = [
   // Иначе клики по лайкам/дизлайкам упираются в общий лимит 10/мин слишком быстро.
   { prefix: '/api/social/reviews/', limit: 30 },
   { prefix: '/api/social/reviews', limit: 30 },
+  // B: специфичное правило ДО общего префикса /api/reco — иначе /api/recommendations
+  // (PR #95) перехватывался бы старым правилом /api/reco с лимитом 30 вместо 60.
+  { prefix: '/api/recommendations', limit: 60 },
   { prefix: '/api/reco', limit: 30 },
   { prefix: '/api/availability', limit: 60 },
   // Аудит P1-2: writable и тяжёлые роуты, ранее без лимитов
@@ -61,7 +64,6 @@ export const LIMITS: { prefix: string; limit: number }[] = [
   { prefix: '/api/social/clubs', limit: 60 },
   { prefix: '/api/feed', limit: 60 },
   { prefix: '/api/reviews', limit: 60 },
-  { prefix: '/api/recommendations', limit: 60 },
   { prefix: '/api/reports', limit: 10 },
   { prefix: '/api/social/taste', limit: 30 },
   { prefix: '/api/report', limit: 10 },
