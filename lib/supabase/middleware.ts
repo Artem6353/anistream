@@ -10,7 +10,7 @@ import { SUPABASE_ANON_KEY, SUPABASE_URL, supabaseConfigured } from './env';
  *  (гость может вести списки и настройки без аккаунта — это осознанное поведение
  *  продукта). Публичные профили /profile/<username> тоже открыты: их читают гости
  *  и поисковые роботы. */
-const PRIVATE_PROFILE_SEGMENTS = new Set(['']);
+const PRIVATE_PROFILE_SEGMENTS = new Set(['', 'library']);
 
 /**
  * Нужен ли вход для этого пути.

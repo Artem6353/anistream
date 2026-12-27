@@ -6,7 +6,8 @@ import { ACH_BY_ID } from '@/lib/achievements';
 import { isSessionValid, supaWhoami } from '@/lib/sync';
 
 export interface PublicProfile {
-  user_id: string;
+  /** Необязателен: публичная проекция public_profiles намеренно не отдаёт internal user_id. */
+  user_id?: string;
   username: string | null;
   avatar_url: string | null;
   banner_url: string | null;
