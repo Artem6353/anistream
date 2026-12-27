@@ -1,13 +1,13 @@
 name: CI
-# Аудит 30.09 (стиль-2): CI запускался только на pull_request — прямые пуши в main
-# (основной сценарий работы с репо) не проверялись вовсе. Добавлен push-триггер
-# (docs-only изменения пропускаем) и шаг ESLint (линтер в проект добавлен).
+# CI runs on the production/development branches and on the active integration
+# line. The explicit ISR optimization branch push trigger lets this PR receive
+# a real Actions run even though its base is an integration branch.
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'integration/**', 'fix/vercel-isr-usage-optimization']
     paths-ignore: ['docs/**', '*.md']
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, 'integration/**']
     types: [opened, synchronize, reopened, labeled]
 permissions:
   contents: read
@@ -69,9 +69,9 @@ jobs:
             const ranges = item.missingEpisodeRanges
               .map(([first, last]) => first === last ? String(first) : first + '-' + last)
               .join(',');
-            console.log(item.slug + '\t' + item.coveragePercent + '%\t' +
+            console.log(item.slug + '\\t' + item.coveragePercent + '%\\t' +
               item.episodesWithDirectSources + '/' + item.episodesExpected +
-              '\tmissing=' + (ranges || 'none'));
+              '\\tmissing=' + (ranges || 'none'));
           }
           console.log('LOWEST_COVERAGE_TITLES_END');
           NODE
@@ -81,8 +81,8 @@ jobs:
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'episode-coverage-audit')
         run: |
           if [ ! -f .cache/providers-resolve-cache.json ]; then echo "providers-resolve-cache.json отсутствует (feat/db-cache: кэш в Supabase) — шаг пропущен"; exit 0; fi
-          node scripts/migrate-provider-cache-to-upstash.mjs \
-            --file .cache/providers-resolve-cache.json \
+          node scripts/migrate-provider-cache-to-upstash.mjs \\
+            --file .cache/providers-resolve-cache.json \\
             --dry-run
       - name: Upload episode coverage report
         if: always() && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'episode-coverage-audit')
