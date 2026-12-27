@@ -12,11 +12,16 @@ import { computeAniDna, type AniDna, type DnaListEntry, type DnaTitleMeta } from
  */
 
 export interface ProfileRow {
-  user_id: string;
   username: string | null;
+  display_name?: string | null;
   avatar_url: string | null;
   banner_url: string | null;
   bio: string | null;
+  visibility?: 'public' | 'private' | null;
+  language?: string | null;
+  timezone?: string | null;
+  settings?: unknown;
+  created_at?: string | null;
   updated_at: string | null;
 }
 
@@ -79,7 +84,11 @@ export const loadProfileBundle = cache(async (userId: string): Promise<ProfileBu
 
   let error: string | null = null;
   const [profileRes, listsRes, historyRes] = await Promise.all([
-    supabase.from('profiles').select('user_id, username, avatar_url, banner_url, bio, updated_at').eq('user_id', userId).maybeSingle(),
+    supabase
+      .from('profiles')
+      .select('username, display_name, avatar_url, banner_url, bio, visibility, language, timezone, settings, created_at, updated_at')
+      .eq('user_id', userId)
+      .maybeSingle(),
     supabase.from('profile_lists').select('slug, status, updated_at').eq('user_id', userId).order('updated_at', { ascending: false }).limit(500),
     supabase
       .from('profile_history')

@@ -51,4 +51,19 @@ export const LIMITS: { prefix: string; limit: number }[] = [
   { prefix: '/api/report', limit: 10 },
   { prefix: '/api/dmca', limit: 10 },
   { prefix: '/api/quiz', limit: 20 },
+  // User Platform (направление A): auth-эндпоинты с отдельными жёсткими лимитами
+  // (специфичные правила ДО общего /api/auth), аккаунт и единая библиотека.
+  { prefix: '/api/auth/login', limit: 10 },
+  { prefix: '/api/auth/register', limit: 5 },
+  { prefix: '/api/auth/resend', limit: 5 },
+  { prefix: '/api/auth/recovery', limit: 5 },
+  { prefix: '/api/auth/change-password', limit: 5 },
+  { prefix: '/api/auth', limit: 20 },
+  { prefix: '/api/account/delete', limit: 5 },
+  { prefix: '/api/account', limit: 10 },
+  { prefix: '/api/profile', limit: 30 },
+  { prefix: '/api/library', limit: 120 },
+  { prefix: '/api/lists', limit: 120 },
+  { prefix: '/api/progress', limit: 180 },
+  { prefix: '/api/users', limit: 60 },
 ];

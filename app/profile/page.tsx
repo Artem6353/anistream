@@ -3,7 +3,9 @@ import { redirect } from 'next/navigation';
 import { ProfileDashboard } from '@/components/profile/dashboard/ProfileDashboard';
 import { getServerUser } from '@/lib/supabase/server';
 import { loadProfileBundle } from '@/lib/profile/data';
+import { toSafeProfile } from '@/lib/account/data';
 import { supabaseConfigured } from '@/lib/supabase/env';
+import '../user-platform.css';
 
 export const metadata: Metadata = {
   title: 'Личный кабинет',
@@ -30,7 +32,7 @@ export default async function ProfilePage() {
       <ProfileDashboard
         email={user.email ?? null}
         createdAt={user.created_at ?? null}
-        profile={bundle.profile}
+        profile={toSafeProfile(bundle.profile)}
         lists={bundle.lists}
         history={bundle.history}
         titleCards={[...bundle.titles.values()]}
