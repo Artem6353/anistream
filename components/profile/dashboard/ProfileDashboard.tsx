@@ -4,7 +4,8 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { STATUS_LABEL, type AniDna } from '@/lib/profile/ani-dna';
-import type { HistoryRow, ListRow, ProfileRow, TitleCard } from '@/lib/profile/data';
+import type { HistoryRow, ListRow, TitleCard } from '@/lib/profile/data';
+import type { SafeProfile } from '@/lib/account/validation';
 import { formatDay, formatShortDay } from '@/lib/profile/format';
 import { ErrorBoundary } from '@/components/system/ErrorBoundary';
 import { AniDnaCard } from './AniDnaCard';
@@ -23,7 +24,7 @@ const TABS: Array<{ id: TabId; label: string; icon: string }> = [
 export interface ProfileDashboardProps {
   email: string | null;
   createdAt: string | null;
-  profile: ProfileRow | null;
+  profile: SafeProfile | null;
   lists: ListRow[];
   history: HistoryRow[];
   titleCards: TitleCard[];
@@ -38,18 +39,18 @@ export function ProfileDashboard(props: ProfileDashboardProps) {
   const [tab, setTab] = useState<TabId>('overview');
   const cards = useMemo(() => new Map(props.titleCards.map((c) => [c.slug, c])), [props.titleCards]);
 
-  const displayName = props.profile?.username || props.email?.split('@')[0] || 'анимешник';
-  const joinedDay = formatDay(props.createdAt);
+  const displayName = props.profile?.displayName || props.profile?.username || props.email?.split('@')[0] || 'анимешник';
+  const joinedDay = formatDay(props.profile?.createdAt ?? props.createdAt);
 
   return (
     <div className="dash">
       <header className="ds-card ds-card--pad ds-card--glow dash__head">
         <div className="dash__identity">
           <span className="ds-avatar dash__avatar" aria-hidden="true">
-            {props.profile?.avatar_url ? (
+            {props.profile?.avatarUrl ? (
               // Аватар из Supabase Storage: произвольный host, вне remotePatterns next/image.
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={props.profile.avatar_url} alt="" width={88} height={88} />
+              <img src={props.profile.avatarUrl} alt="" width={88} height={88} />
             ) : (
               displayName.slice(0, 1).toUpperCase()
             )}
