@@ -34,6 +34,9 @@ export const LIMITS: { prefix: string; limit: number }[] = [
   { prefix: '/api/admin', limit: 60 },
   { prefix: '/api/search', limit: 30 },
   { prefix: '/api/providers', limit: 60 },
+  // P4 Comics: прогресс чтения (POST upsert) и публичное API комиксов.
+  { prefix: '/api/comics/progress', limit: 60 },
+  { prefix: '/api/comics', limit: 120 },
   // Реакции на отзывы: специфичное правило ДО общего.
   // Иначе клики по лайкам/дизлайкам упираются в общий лимит 10/мин слишком быстро.
   { prefix: '/api/social/reviews/', limit: 30 },

@@ -29,6 +29,25 @@ const analyticsScriptSrc = analyticsHosts.map((h) => `https://${h}`).join(' ');
    без них в connect-src/script-src браузер резал запросы CSP-ошибками в консоли. */
 const metrikaSrc = process.env.NEXT_PUBLIC_METRIKA_ID ? 'https://mc.yandex.ru https://mc.yandex.com' : '';
 const metrikaWsSrc = process.env.NEXT_PUBLIC_METRIKA_ID ? 'wss://mc.yandex.ru wss://mc.yandex.com' : '';
+/* P4 Comics: origin'ы, разрешённые для iframe-режима permitted_embed. Тот же env
+   читает страница читателя (lib/comics/embed.ts), поэтому iframe рендерится только
+   если origin одновременно в allowlist и https. Парсер инлайновый (без импорта
+   TS-модуля из lib): сборка без env = пустой список, iframe не показываем. */
+const comicsEmbedFrameOrigins = (() => {
+  const out = new Set<string>();
+  for (const part of String(process.env.COMICS_EMBED_FRAME_ORIGINS ?? '').split(/[\s,]+/)) {
+    const token = part.trim();
+    if (!token) continue;
+    try {
+      const u = new URL(token);
+      if (u.protocol !== 'https:' || u.username || u.password) continue;
+      out.add(u.origin);
+    } catch {
+      /* невалидный токен — игнорируем */
+    }
+  }
+  return [...out];
+})();
 const CSP_DIRECTIVES = [
   "default-src 'self'",
   "object-src 'none'",
@@ -56,7 +75,7 @@ const CSP_DIRECTIVES = [
   `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://graphql.anilist.co https://shikimori.io https://shikimori.one https://api.jikan.moe https://api.aniskip.com https://challenges.cloudflare.com https://plapi.cdnvideohub.com https://*.okcdn.ru https://*.vkuser.net https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io ${analyticsScriptSrc} ${metrikaSrc} ${metrikaWsSrc}`.trim(),
   /* баг 29.09: embed CVH реально живёт на animego.me (cdn-iframe), а не animego.org —
      без .me enforce-CSP блокировал плеер («This content is blocked»). */
-  `frame-src https://kodik.info https://kodikplayer.com https://animego.org https://cdn.animego.org https://animego.me https://cdn.animego.me https://aniboom.one https://www.youtube.com https://challenges.cloudflare.com ${metrikaSrc}`.trim(),
+  `frame-src https://kodik.info https://kodikplayer.com https://animego.org https://cdn.animego.org https://animego.me https://cdn.animego.me https://aniboom.one https://www.youtube.com https://challenges.cloudflare.com ${comicsEmbedFrameOrigins.join(' ')} ${metrikaSrc}`.trim(),
 ];
 const CSP_VALUE = CSP_DIRECTIVES.join('; ');
 const IS_PROD = process.env.NODE_ENV === 'production';
