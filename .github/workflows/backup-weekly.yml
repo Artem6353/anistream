@@ -9,6 +9,9 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: write
+concurrency:
+  group: aninova-backup-weekly
+  cancel-in-progress: false
 jobs:
   backup:
     runs-on: ubuntu-latest

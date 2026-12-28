@@ -18,6 +18,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: aninova-production-health
+  cancel-in-progress: false
+
 jobs:
   probe:
     name: Probe public production health endpoint
