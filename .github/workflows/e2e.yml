@@ -1,9 +1,10 @@
 name: E2E (Playwright)
 on:
+  # E2E должен идти и на интеграционных ветках, а не только на main/dev.
   push:
-    branches: [main]
+    branches: [main, 'test/**', 'integration/**']
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, 'test/**', 'integration/**']
   workflow_dispatch:
 permissions:
   contents: read

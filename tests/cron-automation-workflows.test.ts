@@ -200,3 +200,64 @@ describe('CRON workflows: расписания и безопасность', () 
     expect(offenders).toEqual([]);
   });
 });
+
+/** Ветки из on.<event>.branches (поддерживает inline-список и блочный). */
+function triggerBranches(text: string, event: 'push' | 'pull_request'): string[] {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === `  ${event}:`);
+  if (start === -1) return [];
+  const branches: string[] = [];
+  let inside = false;
+  const clean = (value: string) => value.trim().replace(/^['"]|['"]$/g, '');
+  for (const line of lines.slice(start + 1)) {
+    if (/^\S/.test(line) || /^  \S/.test(line)) break;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('branches:')) {
+      const inline = trimmed.slice('branches:'.length).trim();
+      if (inline.startsWith('[')) {
+        for (const item of inline.replace(/^\[|\]$/g, '').split(',')) {
+          const value = clean(item);
+          if (value) branches.push(value);
+        }
+      } else {
+        inside = true;
+      }
+      continue;
+    }
+    if (inside) {
+      if (trimmed.startsWith('- ')) branches.push(clean(trimmed.slice(2)));
+      else inside = false;
+    }
+  }
+  return branches;
+}
+
+describe('CI gates: test/** и integration/** проверяются автоматически без расширения прав', () => {
+  it('ci.yml срабатывает на push и pull_request для main, dev, test/** и integration/**', () => {
+    for (const event of ['push', 'pull_request'] as const) {
+      const branches = triggerBranches(read('ci.yml'), event);
+      for (const expected of ['main', 'dev', 'test/**', 'integration/**']) {
+        expect(branches, `ci.yml ${event}`).toContain(expected);
+      }
+    }
+    expect(topLevelMapping(read('ci.yml'), 'permissions')).toEqual({ contents: 'read' });
+    expect(read('ci.yml')).not.toMatch(/write-all/);
+  });
+
+  it('e2e.yml срабатывает на push и pull_request для test/** и integration/**, права только contents: read', () => {
+    for (const event of ['push', 'pull_request'] as const) {
+      const branches = triggerBranches(read('e2e.yml'), event);
+      for (const expected of ['test/**', 'integration/**']) {
+        expect(branches, `e2e.yml ${event}`).toContain(expected);
+      }
+    }
+    expect(triggerBranches(read('e2e.yml'), 'push')).toContain('main');
+    expect(triggerBranches(read('e2e.yml'), 'pull_request')).toEqual(
+      expect.arrayContaining(['main', 'dev', 'test/**', 'integration/**']),
+    );
+    expect(read('e2e.yml')).toMatch(/^  workflow_dispatch:/m);
+    expect(topLevelMapping(read('e2e.yml'), 'permissions')).toEqual({ contents: 'read' });
+    expect(read('e2e.yml')).not.toMatch(/write-all|contents:\s*write/);
+  });
+});

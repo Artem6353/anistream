@@ -3,11 +3,13 @@ name: CI
 # (основной сценарий работы с репо) не проверялись вовсе. Добавлен push-триггер
 # (docs-only изменения пропускаем) и шаг ESLint (линтер в проект добавлен).
 on:
+  # Ветки test/** и integration/** проверяются и на push, и в PR: рабочие ветки
+  # интеграции (включая PR с базой integration/*) не должны оставаться без CI.
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'test/**', 'integration/**']
     paths-ignore: ['docs/**', '*.md']
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, 'test/**', 'integration/**']
     types: [opened, synchronize, reopened, labeled]
 permissions:
   contents: read
