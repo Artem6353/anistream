@@ -125,7 +125,9 @@ export function humanizeAuthError(message: string, code?: string | null): string
     return 'Вход через Google не настроен в проекте Supabase (см. docs/AUTH-SETUP.md)';
   }
   if (text.includes('signups not allowed')) return 'Регистрация закрыта в настройках Supabase';
-  if (text.includes('email address is invalid') || text.includes('invalid email')) return 'Некорректный email';
+  if (text.includes('email address is invalid') || text.includes('unable to validate email address') || text.includes('invalid email')) {
+    return 'Некорректный email';
+  }
   if (text.includes('fetch') || text.includes('network')) return 'Нет связи с сервером авторизации. Проверьте интернет';
   return message || 'Не удалось выполнить действие';
 }

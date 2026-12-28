@@ -3,6 +3,7 @@ import { createServerSupabase } from '@/lib/supabase/server';
 import { supabaseConfigured } from '@/lib/supabase/env';
 import { humanizeAuthError, validateEmail, validatePassword, validateUsername } from '@/lib/auth/validation';
 import { apiError, readJson, requestOrigin } from '@/lib/auth/route-helpers';
+import { safeNextPath } from '@/lib/auth/safe-next';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,8 +27,7 @@ export async function POST(request: Request) {
   const email = typeof body.email === 'string' ? body.email.trim() : '';
   const password = typeof body.password === 'string' ? body.password : '';
   const username = typeof body.username === 'string' ? body.username.trim() : '';
-  const nextRaw = typeof body.next === 'string' ? body.next : '/profile';
-  const next = nextRaw.startsWith('/') && !nextRaw.startsWith('//') && !nextRaw.startsWith('/\\') ? nextRaw : '/profile';
+  const next = safeNextPath(typeof body.next === 'string' ? body.next : null);
 
   const fieldErrors: Record<string, string> = {};
   const emailError = validateEmail(email);

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { applyAuthTokens, exchangeAuthCode, notifyAuthChange } from '@/lib/sync';
 import { getBrowserSupabase } from '@/lib/supabase/browser';
 import { mirrorSessionToLegacy } from '@/lib/auth/session-bridge';
+import { safeNextPath } from '@/lib/auth/safe-next';
 
 /**
  * Callback OAuth (Google) и подтверждения email.
@@ -25,7 +26,7 @@ export default function AuthCallbackPage({ next = '/profile' }: { next?: string 
     done.current = true;
     void (async () => {
       const search = new URLSearchParams(window.location.search);
-      const target = safeTarget(search.get('next') ?? next);
+      const target = safeNextPath(search.get('next') ?? next);
       const code = search.get('code');
 
       if (code) {
@@ -89,10 +90,4 @@ export default function AuthCallbackPage({ next = '/profile' }: { next?: string 
       )}
     </div>
   );
-}
-
-/** Только внутренние пути: `next` приходит из URL и не должен уводить на другой домен. */
-function safeTarget(value: string | null): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/profile';
-  return value;
 }

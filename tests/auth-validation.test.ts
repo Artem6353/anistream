@@ -76,6 +76,7 @@ describe('humanizeAuthError', () => {
     expect(humanizeAuthError('User already registered')).toContain('уже зарегистрирован');
     expect(humanizeAuthError('Email not confirmed')).toContain('Подтвердите email');
     expect(humanizeAuthError('Email rate limit exceeded')).toContain('Подождите');
+    expect(humanizeAuthError('Unable to validate email address: invalid format')).toBe('Некорректный email');
   });
 
   it('объясняет отключённый Google-провайдер', () => {

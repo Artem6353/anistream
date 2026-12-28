@@ -29,12 +29,8 @@ export function isProtectedPath(pathname: string): boolean {
 }
 
 /** Куда вернуть пользователя после входа. Только внутренние пути: открытый редирект
- *  на внешний домен — классическая фишинг-уязвимость. */
-export function safeNextPath(next: string | null | undefined): string {
-  if (!next) return '/profile';
-  if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/profile';
-  return next;
-}
+ *  на внешний домен — классическая фишинг-уязвимость. Правило живёт в общем helper. */
+export { safeNextPath } from '@/lib/auth/safe-next';
 
 export interface SessionResult {
   response: NextResponse;
