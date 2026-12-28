@@ -8,21 +8,19 @@ import webpush from 'web-push';
 const SUPA_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL ?? '').replace(/\/$/, '');
 const SUPA_KEY =
   process.env.SUPABASE_SERVICE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
+const TEST = process.argv.includes('--test');
+/* --dry-run: читает подписки и собирает payload, но не отправляет push, не удаляет
+   мёртвые подписки и не требует VAPID-ключей. */
+const DRY_RUN = process.argv.includes('--dry-run');
 
 if (!SUPA_URL || !SUPA_KEY) {
   console.error('Нет SUPABASE_URL или SUPABASE_SERVICE_KEY');
   process.exit(1);
 }
-if (!process.env.VAPID_PUBLIC || !process.env.VAPID_PRIVATE) {
+if (!DRY_RUN && (!process.env.VAPID_PUBLIC || !process.env.VAPID_PRIVATE)) {
   console.error('Нет VAPID_PUBLIC или VAPID_PRIVATE');
   process.exit(1);
 }
-
-webpush.setVapidDetails(
-  process.env.PUSH_CONTACT ?? 'mailto:admin@example.com',
-  process.env.VAPID_PUBLIC,
-  process.env.VAPID_PRIVATE,
-);
 
 // 1) Читаем подписки из Supabase
 const subsRes = await fetch(`${SUPA_URL}/rest/v1/push_subs?select=id,endpoint,keys`, {
@@ -51,7 +49,6 @@ const mskDay = (ms) =>
   ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(
     new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Moscow', weekday: 'short' }).format(new Date(ms)),
   );
-const TEST = process.argv.includes('--test');
 let payload;
 if (TEST) {
   payload = JSON.stringify({
@@ -90,6 +87,18 @@ payload = JSON.stringify({
   url: '/schedule',
 });
 }
+
+if (DRY_RUN) {
+  console.log(`dry-run: подписок ${subs.length}, отправка и удаление не выполнялись`);
+  console.log(`dry-run payload: ${payload}`);
+  process.exit(0);
+}
+
+webpush.setVapidDetails(
+  process.env.PUSH_CONTACT ?? 'mailto:admin@example.com',
+  process.env.VAPID_PUBLIC,
+  process.env.VAPID_PRIVATE,
+);
 
 // 3) Отправляем + чистим мёртвые подписки
 let ok = 0;
