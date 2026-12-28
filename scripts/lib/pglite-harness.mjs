@@ -76,6 +76,16 @@ export const BASE_DEPENDENCIES = [
 /** Файлы, несовместимые с заглушками (см. комментарий выше). */
 export const SKIPPED_ON_STUBS = ['20261012000001_titles.sql', '20261118_db_storage_report.sql'];
 
+/*
+ * Discovery RPC (architecture B) создаёт public.discovery_rpc_*, тела которых
+ * обращаются к schema discovery. Сама schema discovery.* в репозиторий не входит
+ * (foundation создан out-of-band на staging), поэтому в общем PGlite-харнессе
+ * миграция падает с "schema discovery does not exist". Её контракт проверяется
+ * статически (tests/discovery-preflight-ci.test.ts), а на staging она
+ * применяется владельцем вручную; здесь файл сознательно не накатывается.
+ */
+export const REQUIRES_OUT_OF_BAND_SCHEMA = ['20261221030941_discovery_rpc_architecture_b.sql'];
+
 function readMigration(name) {
   return readFileSync(name.includes('/') ? join(ROOT, name) : join(MIGRATIONS_DIR, name), 'utf8');
 }
@@ -138,7 +148,10 @@ export async function createHarness(options = {}) {
 
   const base = only ? [...only] : all ? [...MIGRATION_FILES] : [...MIGRATIONS];
   const ordered = [...new Set([...before, ...base])].filter(
-    (name) => !skip.includes(name) && !SKIPPED_ON_STUBS.includes(name),
+    (name) =>
+      !skip.includes(name) &&
+      !SKIPPED_ON_STUBS.includes(name) &&
+      !REQUIRES_OUT_OF_BAND_SCHEMA.includes(name),
   );
 
   const db = new PGlite();
