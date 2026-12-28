@@ -980,5 +980,115 @@ test.describe('Comics · читатель на seed-данных (мок Supabas
       await expect(page.locator('[data-testid="comic-hosted-reader"]')).toHaveAttribute('data-content-type', 'images');
       await expect(page.locator('[data-testid="comic-hosted-counter"]')).toHaveText('Стр. 1 из 3');
     });
+
+    test('authenticated прогресс: продолжение со страницы 2, автозавершение главы и отметка текстовой главы', async ({ page }) => {
+      type ProgressItem = { chapterId: string; page: number; completed: boolean; lastReadAt: string };
+      type ProgressPost = { chapter_id: string; page: number; completed: boolean };
+      const items = new Map<string, ProgressItem>([
+        [HCH_IMG, { chapterId: HCH_IMG, page: 2, completed: false, lastReadAt: '2026-02-02T00:00:00Z' }],
+      ]);
+      const posts: ProgressPost[] = [];
+
+      /* Синтетическая сессия: маршрут прогресса отвечает как RLS own-row для вошедшего читателя. */
+      await page.route('**/api/comics/progress', async (route) => {
+        const req = route.request();
+        if (req.method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ items: [...items.values()] }),
+          });
+          return;
+        }
+        if (req.method() === 'POST') {
+          const body = req.postDataJSON() as ProgressPost;
+          posts.push(body);
+          const item: ProgressItem = {
+            chapterId: body.chapter_id,
+            page: body.page,
+            completed: body.completed === true,
+            lastReadAt: new Date().toISOString(),
+          };
+          items.set(body.chapter_id, item);
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ item }) });
+          return;
+        }
+        await route.continue();
+      });
+
+      // Изображения: сохранённая страница 2 восстанавливается, подсказки гостя нет.
+      await page.goto(`${SEED_BASE}/comics/hosted-neon/${HCH_IMG}`, { waitUntil: 'domcontentloaded' });
+      const counter = page.locator('[data-testid="comic-hosted-counter"]');
+      await expect(counter).toHaveText('Стр. 2 из 3');
+      await expect(page.locator('[data-testid="comic-login-hint"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-hosted-end"]')).toHaveCount(0);
+      await expect.poll(() => posts.length).toBeGreaterThan(0);
+      expect(posts[0]).toEqual({ chapter_id: HCH_IMG, page: 2, completed: false });
+
+      // Последняя страница: прогресс сохраняется как completed, UI показывает «Глава прочитана.»
+      await page.locator('[data-testid="comic-hosted-next"]').click();
+      await expect(counter).toHaveText('Стр. 3 из 3');
+      await expect.poll(() => posts[posts.length - 1]).toEqual({ chapter_id: HCH_IMG, page: 3, completed: true });
+      await expect(page.locator('[data-testid="comic-hosted-end"]')).toContainText('Глава прочитана.');
+      await expect(page.locator('[data-testid="comic-mark-read"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-login-hint"]')).toHaveCount(0);
+      expect(items.get(HCH_IMG)).toMatchObject({ page: 3, completed: true });
+
+      // Текстовая глава: старт фиксируется page: 1 / completed: false, кнопка ставит completed: true.
+      await page.goto(`${SEED_BASE}/comics/hosted-neon/${HCH_TEXT}`, { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('[data-testid="comic-hosted-reader"]')).toHaveAttribute('data-content-type', 'text');
+      const markRead = page.locator('[data-testid="comic-mark-read"]');
+      await expect(markRead).toHaveText('Отметить прочитанной');
+      await expect.poll(() => posts[posts.length - 1]).toEqual({ chapter_id: HCH_TEXT, page: 1, completed: false });
+      await markRead.click();
+      await expect(markRead).toHaveText('Прочитано ✓');
+      await expect(markRead).toBeDisabled();
+      await expect(markRead).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(() => posts[posts.length - 1]).toEqual({ chapter_id: HCH_TEXT, page: 1, completed: true });
+      await expect(page.locator('[data-testid="comic-login-hint"]')).toHaveCount(0);
+      expect(items.get(HCH_TEXT)).toMatchObject({ page: 1, completed: true });
+    });
+
+    test('протухшая сессия при сохранении: 401 → гостевая подсказка, страницы остаются доступны', async ({ page }) => {
+      let postAttempts = 0;
+      await page.route('**/api/comics/progress', async (route) => {
+        const req = route.request();
+        if (req.method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              items: [{ chapterId: HCH_IMG, page: 2, completed: false, lastReadAt: '2026-02-02T00:00:00Z' }],
+            }),
+          });
+          return;
+        }
+        if (req.method() === 'POST') {
+          postAttempts++;
+          await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized' }) });
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.goto(`${SEED_BASE}/comics/hosted-neon/${HCH_IMG}`, { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('[data-testid="comic-hosted-counter"]')).toHaveText('Стр. 2 из 3');
+      await page.locator('[data-testid="comic-hosted-next"]').click();
+      await expect(page.locator('[data-testid="comic-hosted-counter"]')).toHaveText('Стр. 3 из 3');
+      await expect.poll(() => postAttempts).toBeGreaterThan(0);
+
+      // Права: без валидной сессии запись отклонена, читалка деградирует до гостя, контент не блокируется.
+      await expect(page.locator('[data-testid="comic-login-hint"] a')).toHaveAttribute(
+        'href',
+        `/auth?next=/comics/hosted-neon/${HCH_IMG}`,
+      );
+      await expect(page.locator('[data-testid="comic-mark-read"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="comic-hosted-end"]')).toContainText('Вы дочитали главу до конца.');
+      const image = page.locator('[data-testid="comic-hosted-page"]');
+      await expect.poll(async () => image.evaluate((el) => {
+        const img = el as unknown as { complete: boolean; naturalWidth: number };
+        return img.complete && img.naturalWidth > 0;
+      })).toBe(true);
+    });
   });
 });
