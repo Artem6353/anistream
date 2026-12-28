@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "auditedAt": "2026-12-28",
+  "source": "ANINOVA_3_0_INTEGRATION_READINESS_REPORT.md#D",
+  "environment": "aninova-staging",
+  "projectRef": "lbuqkcwlvqfyfzwgokdu",
+  "productionTouched": false,
+  "stagingSnapshot": {
+    "preAudit": {
+      "ledgerCount": 49,
+      "lastVersion": "20261213200323"
+    },
+    "postAudit": {
+      "ledgerCount": 53,
+      "lastVersion": "20261227030000"
+    }
+  },
+  "appliedInAudit": [
+    {
+      "version": "20261227000000",
+      "name": "comics_reader_rev2_pages_texts_novels",
+      "file": "supabase/migrations/20261227000000_comics_reader_rev2_pages_texts_novels.sql"
+    },
+    {
+      "version": "20261227010000",
+      "name": "user_platform_foundation",
+      "file": "supabase/migrations/20261227010000_user_platform_foundation.sql"
+    },
+    {
+      "version": "20261227020000",
+      "name": "social_recommendations",
+      "file": "supabase/migrations/20261227020000_social_recommendations.sql"
+    },
+    {
+      "version": "20261227030000",
+      "name": "notifications_automation",
+      "file": "supabase/migrations/20261227030000_notifications_automation.sql"
+    }
+  ],
+  "repoAtAudit": {
+    "fileCount": 41,
+    "note": "41 файл из repo в изолированном push-каталоге; после аудита добавлена только discovery-миграция (repo-only)."
+  },
+  "ledgerOnly": [
+    {
+      "version": "20261126",
+      "name": "comics_b3c1_integrity_hardening",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261205",
+      "name": "comics_b3g_metadata_discovery",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261207",
+      "name": "comics_b3i_chapter_discovery",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261208",
+      "name": "comics_b3k_automation_orchestrator",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261209",
+      "name": "aninova_b4_unified_auth_profile_library",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261210",
+      "name": "profile_lists_favorite_column",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261212",
+      "name": "push_devices",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261213000001",
+      "name": "notification_preferences",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261213000002",
+      "name": "push_deliveries",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261213140127",
+      "name": "catalog_discovery_foundation",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261213140204",
+      "name": "catalog_discovery_language_tracks",
+      "status": "missing_in_repo"
+    },
+    {
+      "version": "20261213200323",
+      "name": "provider_hydration_supabase_state",
+      "status": "missing_in_repo"
+    }
+  ],
+  "repoOnlyAfterAudit": [
+    {
+      "version": "20261221030941",
+      "name": "discovery_rpc_architecture_b",
+      "file": "supabase/migrations/20261221030941_discovery_rpc_architecture_b.sql",
+      "status": "pending_owner_apply",
+      "appliedToStaging": false,
+      "note": "Architecture B (PR #82): 10 RPC public.discovery_rpc_* + 2 helper; требует schema discovery, созданной out-of-band на staging. Исключена из PGlite-наката через REQUIRES_OUT_OF_BAND_SCHEMA; контракт проверяется статически (tests/discovery-preflight-ci.test.ts). Версия 20261221030941 старше последней применённой на staging 20261227030000 (out-of-order), поэтому владелец применяет её вручную осознанно либо переносит содержимое в миграцию с новой версией; Production не затрагивается."
+    }
+  ],
+  "ownerActions": [
+    "Применить discovery RPC architecture B на staging (lbuqkcwlvqfyfzwgokdu) вручную: либо 20261221030941 как есть (out-of-order относительно ledger 20261227030000), либо новой версией с тем же содержимым; затем перезапустить discovery-staging-preflight. До применения preflight честно падает с PGRST202, а #79 остаётся красным с PGRST106.",
+    "Восстановить 12 ledger-only миграций staging из резервной копии в репозиторий, чтобы история repo совпадала с ledger staging (без них supabase db push требует изолированный каталог).",
+    "Обновить устаревшее описание PR #97 (счётчики тестов) и перепроверить discovery PR #79/#82 после применения миграции."
+  ]
+}
