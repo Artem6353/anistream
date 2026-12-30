@@ -18,7 +18,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/comics/data', () => ({
-  COMICS_CACHE_CONTROL: 'public, s-maxage=300, stale-while-revalidate=60',
+  COMICS_CACHE_CONTROL: 'private, no-store',
   listComics: h.listComics,
   getComicDetail: h.getComicDetail,
   normalizeComicProgress: h.normalizeComicProgress,
@@ -30,7 +30,7 @@ import { GET as detailGET } from '../app/api/comics/[slug]/route';
 import { GET as progressGET, POST as progressPOST } from '../app/api/comics/progress/route';
 import { GET as pageGET } from '../app/api/comics/pages/[page]/route';
 
-const CACHE = 'public, s-maxage=300, stale-while-revalidate=60';
+const CACHE = 'private, no-store';
 const CH1 = '22222222-2222-4222-8222-222222222222';
 const CH2 = '33333333-3333-4333-8333-333333333333';
 const USER_ID = '00000000-0000-4000-8000-000000000001';
@@ -279,12 +279,13 @@ describe('POST /api/comics/progress', () => {
   });
 });
 
-describe('GET /api/comics/pages/[page] (GB-16)', () => {
+describe('GET /api/comics/pages/[page] — streaming-proxy (spec 5.5)', () => {
   const SB = 'https://staging.supabase.test';
+  const ANON = 'anon-public-key';
   const KEY = 'service-test-key';
   const PAGE_ID = '88888888-8888-4888-8888-888888888881';
   const STORAGE_PATH = 'comics/hosted/work-one/1/001.webp';
-  const SIGNED = `${SB}/storage/v1/object/sign/comic-pages/${STORAGE_PATH}?token=abc`;
+  const PIXELS = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]);
 
   type Call = { url: URL; init?: RequestInit };
   type Handler = (call: Call) => Response | Promise<Response>;
@@ -305,22 +306,36 @@ describe('GET /api/comics/pages/[page] (GB-16)', () => {
   }
 
   const visibleKey = `/rest/v1/comic_public_chapter_pages?select=id&id=eq.${PAGE_ID}&limit=1`;
-  const baseKey = `/rest/v1/comic_chapter_pages?select=storage_path&id=eq.${PAGE_ID}&limit=1`;
-  const signKey = `/storage/v1/object/sign/comic-pages/${STORAGE_PATH}`;
+  const baseKey = `/rest/v1/comic_chapter_pages?select=storage_path,format,byte_size&id=eq.${PAGE_ID}&limit=1`;
+  const objectKey = `/storage/v1/object/comic-pages/${STORAGE_PATH}`;
+
+  const objectResponse = (body: Uint8Array = PIXELS, headers: Record<string, string> = {}) =>
+    new Response(body as unknown as BodyInit, {
+      status: 200,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-length': String(body.byteLength),
+        etag: '"upstream-etag"',
+        ...headers,
+      },
+    });
 
   function okRoutes(overrides: Record<string, Handler> = {}): Record<string, Handler> {
     return {
       [visibleKey]: () => json([{ id: PAGE_ID }]),
-      [baseKey]: () => json([{ storage_path: STORAGE_PATH }]),
-      [signKey]: () => json({ signedURL: `/object/sign/comic-pages/${STORAGE_PATH}?token=abc` }),
+      [baseKey]: () => json([{ storage_path: STORAGE_PATH, format: 'webp', byte_size: PIXELS.byteLength }]),
+      [objectKey]: () => objectResponse(),
       ...overrides,
     };
   }
 
-  const call = (page = PAGE_ID) => pageGET(new Request(`https://aninova.test/api/comics/pages/${page}`), { params: Promise.resolve({ page }) });
+  const call = (page = PAGE_ID) =>
+    pageGET(new Request(`https://aninova.test/api/comics/pages/${page}`), { params: Promise.resolve({ page }) });
 
   beforeEach(() => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', SB);
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', ANON);
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL_ANON_KEY', '');
     vi.stubEnv('SUPABASE_SERVICE_KEY', KEY);
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
   });
@@ -330,14 +345,26 @@ describe('GET /api/comics/pages/[page] (GB-16)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('без env (URL/сервисный ключ) → 503 reader_not_configured, сеть не трогаем', async () => {
+  it('маршрут объявляет force-dynamic, revalidate=0 и force-no-store', async () => {
+    const mod = await import('../app/api/comics/pages/[page]/route');
+    expect((mod as Record<string, unknown>).dynamic).toBe('force-dynamic');
+    expect((mod as Record<string, unknown>).revalidate).toBe(0);
+    expect((mod as Record<string, unknown>).fetchCache).toBe('force-no-store');
+  });
+
+  it('без env (URL/anon/service) → 503 reader_not_configured, сеть не трогаем', async () => {
     vi.stubEnv('SUPABASE_SERVICE_KEY', '');
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
     const fetchFn = mockStorageFetch(okRoutes());
     const res = await call();
     expect(res.status).toBe(503);
-    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(await res.json()).toEqual({ error: 'reader_not_configured' });
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    vi.stubEnv('SUPABASE_SERVICE_KEY', KEY);
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', '');
+    expect((await call()).status).toBe(503);
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
@@ -345,29 +372,43 @@ describe('GET /api/comics/pages/[page] (GB-16)', () => {
     vi.stubEnv('SUPABASE_SERVICE_KEY', '');
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', KEY);
     mockStorageFetch(okRoutes());
-    expect((await call()).status).toBe(307);
+    expect((await call()).status).toBe(200);
   });
 
-  it('невалидный UUID → 404 page_not_found без сети', async () => {
+  it('невалидный UUID → 404 page_not_found без сети (в т.ч. без env)', async () => {
     const fetchFn = mockStorageFetch(okRoutes());
     const res = await call('not-a-uuid');
     expect(res.status).toBe(404);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(await res.json()).toEqual({ error: 'page_not_found' });
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    vi.stubEnv('SUPABASE_SERVICE_KEY', '');
+    expect((await call('../../etc/passwd')).status).toBe(404);
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it('страница не видна в comic_public_chapter_pages → 404, storage_path не читаем', async () => {
+  it('видимость проверяется anon-ключом без cookie/service-ключа; нет строки → 404', async () => {
     const fetchFn = mockStorageFetch(okRoutes({ [visibleKey]: () => json([]) }));
     const res = await call();
     expect(res.status).toBe(404);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(await res.json()).toEqual({ error: 'page_not_found' });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchFn.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${SB}${visibleKey}`);
+    const headers = init.headers as Record<string, string>;
+    expect(headers.apikey).toBe(ANON);
+    expect(headers.Authorization).toBe(`Bearer ${ANON}`);
+    expect(JSON.stringify(headers)).not.toContain(KEY);
+    expect(JSON.stringify(headers)).not.toMatch(/cookie/i);
   });
 
   it('сбой проверки видимости → 502 reader_lookup_failed', async () => {
     mockStorageFetch(okRoutes({ [visibleKey]: () => new Response('boom', { status: 500 }) }));
     const res = await call();
     expect(res.status).toBe(502);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(await res.json()).toEqual({ error: 'reader_lookup_failed' });
 
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new Error('offline'))));
@@ -381,58 +422,140 @@ describe('GET /api/comics/pages/[page] (GB-16)', () => {
     expect(await res.json()).toEqual({ error: 'reader_lookup_failed' });
   });
 
-  it('некорректный или отсутствующий storage_path → 502 reader_storage_failed, подписи нет', async () => {
-    for (const storage_path of ['../secret/file.webp', 'comics/a.exe', 'other/x.webp', '', null]) {
-      const fetchFn = mockStorageFetch(okRoutes({ [baseKey]: () => json([{ storage_path }]) }));
+  it('строки базовой таблицы нет → 404 page_not_found (шаг 4)', async () => {
+    const fetchFn = mockStorageFetch(okRoutes({ [baseKey]: () => json([]) }));
+    const res = await call();
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'page_not_found' });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('некорректный storage_path/format → 502 reader_storage_failed, Storage не трогаем', async () => {
+    const badRows = [
+      { storage_path: '../secret/file.webp', format: 'webp', byte_size: 10 },
+      { storage_path: 'comics/a.exe', format: 'exe', byte_size: 10 },
+      { storage_path: 'other/x.webp', format: 'webp', byte_size: 10 },
+      { storage_path: '', format: 'webp', byte_size: 10 },
+      { storage_path: STORAGE_PATH, format: 'gif', byte_size: 10 },
+      { storage_path: STORAGE_PATH, format: null, byte_size: 10 },
+      { storage_path: null, format: 'webp', byte_size: 10 },
+    ];
+    for (const row of badRows) {
+      const fetchFn = mockStorageFetch(okRoutes({ [baseKey]: () => json([row]) }));
       const res = await call();
-      expect(res.status).toBe(502);
+      expect(res.status, JSON.stringify(row)).toBe(502);
       expect(await res.json()).toEqual({ error: 'reader_storage_failed' });
       expect(fetchFn).toHaveBeenCalledTimes(2);
     }
-    const fetchErr = mockStorageFetch(okRoutes({ [baseKey]: () => json([]) }));
-    expect((await call()).status).toBe(502);
-    expect(fetchErr).toHaveBeenCalledTimes(2);
   });
 
-  it('Storage не выдал signed URL / чужая ссылка → 502 reader_storage_failed', async () => {
-    for (const signedURL of [null, '', 'https://evil.example.com/storage/v1/object/sign/x', 'javascript:alert(1)']) {
-      mockStorageFetch(okRoutes({ [signKey]: () => json({ signedURL }) }));
-      const res = await call();
-      expect(res.status).toBe(502);
-      expect(await res.json()).toEqual({ error: 'reader_storage_failed' });
-    }
-    mockStorageFetch(okRoutes({ [signKey]: () => new Response('denied', { status: 403 }) }));
-    expect((await call()).status).toBe(502);
+  it('объект отсутствует в Storage → 404 page_not_found, ответ не кешируется', async () => {
+    mockStorageFetch(okRoutes({ [objectKey]: () => new Response('not found', { status: 404 }) }));
+    const res = await call();
+    expect(res.status).toBe(404);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(await res.json()).toEqual({ error: 'page_not_found' });
   });
 
-  it('успех → 307 на короткоживущую signed-ссылку с защитными заголовками', async () => {
+  it('ошибка Storage → 502 reader_storage_failed; таймаут → 503 reader_storage_timeout', async () => {
+    mockStorageFetch(okRoutes({ [objectKey]: () => new Response('boom', { status: 500 }) }));
+    let res = await call();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'reader_storage_failed' });
+
+    mockStorageFetch(okRoutes({ [objectKey]: () => new Response('denied', { status: 403 }) }));
+    expect((await call()).status).toBe(502);
+
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    mockStorageFetch(okRoutes({ [objectKey]: () => Promise.reject(timeout) }));
+    res = await call();
+    expect(res.status).toBe(503);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(await res.json()).toEqual({ error: 'reader_storage_timeout' });
+
+    mockStorageFetch(okRoutes({ [objectKey]: () => Promise.reject(new Error('socket hang up')) }));
+    res = await call();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'reader_storage_failed' });
+  });
+
+  it('успех → 200 со streaming-телом и защитными заголовками, без Location/ETag/storage_path', async () => {
     const fetchFn = mockStorageFetch(okRoutes());
     const res = await call();
-    expect(res.status).toBe(307);
-    expect(res.headers.get('location')).toBe(SIGNED);
-    expect(res.headers.get('cache-control')).toBe('private, no-store');
-    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/webp');
+    expect(res.headers.get('content-length')).toBe(String(PIXELS.byteLength));
+    expect(res.headers.get('cache-control')).toBe('private, no-store, max-age=0');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('content-disposition')).toBe('inline');
+    expect(res.headers.get('location')).toBeNull();
+    expect(res.headers.get('etag')).toBeNull();
+    const dump = JSON.stringify([...res.headers.entries()]);
+    expect(dump).not.toContain('storage_path');
+    expect(dump).not.toContain('token=');
+    expect(dump).not.toContain('/object/sign');
+    const body = new Uint8Array(await res.arrayBuffer());
+    expect(Array.from(body)).toEqual(Array.from(PIXELS));
 
     const calls = fetchFn.mock.calls as Array<[string, RequestInit]>;
     expect(calls).toHaveLength(3);
-    /* 1. Проверка видимости — сервисным ключом, без анонимного доступа. */
+    /* 1. Видимость — anon-ключом. */
     expect(calls[0][0]).toBe(`${SB}${visibleKey}`);
-    const headers = calls[0][1].headers as Record<string, string>;
-    expect(headers.apikey).toBe(KEY);
-    expect(headers.Authorization).toBe(`Bearer ${KEY}`);
-    /* 2. Базовая таблица — только storage_path. */
+    expect((calls[0][1].headers as Record<string, string>).apikey).toBe(ANON);
+    /* 2. Базовая таблица — service-ключом, только storage_path/format/byte_size. */
     expect(calls[1][0]).toBe(`${SB}${baseKey}`);
-    /* 3. Подпись объекта в приватном bucket comic-pages с коротким TTL. */
-    expect(calls[2][0]).toBe(`${SB}${signKey}`);
-    expect(calls[2][1].method).toBe('POST');
-    expect(JSON.parse(String(calls[2][1].body))).toEqual({ expiresIn: 120 });
+    const svcHeaders = calls[1][1].headers as Record<string, string>;
+    expect(svcHeaders.apikey).toBe(KEY);
+    expect(svcHeaders.Authorization).toBe(`Bearer ${KEY}`);
+    /* 3. Скачивание объекта из приватного bucket (не sign, не redirect). */
+    expect(calls[2][0]).toBe(`${SB}${objectKey}`);
+    expect(calls[2][1].method).toBe('GET');
+    expect(calls[2][1].redirect).toBe('error');
+    expect((calls[2][1].headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
   });
 
-  it('абсолютный signedURL своего Storage принимается', async () => {
-    mockStorageFetch(okRoutes({ [signKey]: () => json({ signedURL: SIGNED }) }));
+  it('Content-Type корректен для каждого формата (png/jpeg/webp/avif)', async () => {
+    const formats: Array<[string, string, string]> = [
+      ['png', '001.png', 'image/png'],
+      ['jpeg', '001.jpg', 'image/jpeg'],
+      ['webp', '001.webp', 'image/webp'],
+      ['avif', '001.avif', 'image/avif'],
+    ];
+    for (const [format, name, mime] of formats) {
+      const path = `comics/hosted/work-one/1/${name}`;
+      mockStorageFetch(
+        okRoutes({
+          [baseKey]: () => json([{ storage_path: path, format, byte_size: PIXELS.byteLength }]),
+          [`/storage/v1/object/comic-pages/${path}`]: () => objectResponse(),
+        }),
+      );
+      const res = await call();
+      expect(res.status, format).toBe(200);
+      expect(res.headers.get('content-type'), format).toBe(mime);
+    }
+  });
+
+  it('Content-Length берётся из Storage, если byte_size в БД не задан', async () => {
+    mockStorageFetch(
+      okRoutes({
+        [baseKey]: () => json([{ storage_path: STORAGE_PATH, format: 'webp', byte_size: null }]),
+        [objectKey]: () => objectResponse(PIXELS, { 'content-length': String(PIXELS.byteLength) }),
+      }),
+    );
     const res = await call();
-    expect(res.status).toBe(307);
-    expect(res.headers.get('location')).toBe(SIGNED);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-length')).toBe(String(PIXELS.byteLength));
+  });
+
+  it('после отзыва права (строка исчезла из view) та же страница → 404, объект не запрашивается', async () => {
+    mockStorageFetch(okRoutes());
+    expect((await call()).status).toBe(200);
+    const fetchFn = mockStorageFetch(okRoutes({ [visibleKey]: () => json([]) }));
+    const res = await call();
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'page_not_found' });
+    const after = fetchFn.mock.calls as Array<[string, RequestInit]>;
+    expect(after).toHaveLength(1);
+    expect(after[0][0]).toBe(`${SB}${visibleKey}`);
   });
 });

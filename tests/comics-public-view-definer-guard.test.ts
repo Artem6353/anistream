@@ -89,7 +89,10 @@ interface ViewState {
 let db: any;
 
 beforeAll(async () => {
-  db = await createHarness({ all: true });
+  /* 20261230000002 (Comics pipeline M1) intentionally redefines the pinned view
+     bodies and their comments; this suite validates the Stage 3 repair migration
+     against its own frozen reference, so the superseding migration is skipped. */
+  db = await createHarness({ all: true, skip: ['20261230000002_comics_content_pipeline.sql'] });
 }, 180_000);
 
 afterAll(async () => {

@@ -54,7 +54,11 @@ const CSP_DIRECTIVES = [
   "base-uri 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
-  "upgrade-insecure-requests",
+  /* Локальный HTTP e2e-стенд (Playwright Comics: next start на http://127.0.0.1):
+     upgrade-insecure-requests превращает same-origin form POST в https-URL, и
+     form-action 'self' его блокирует. В production (HTTPS) и обычной сборке
+     директива остаётся; флаг ставится только при сборке для e2e. */
+  ...(process.env.COMICS_E2E_LOCAL_HTTP === '1' ? [] : ["upgrade-insecure-requests"]),
   /* Аудит 30.09 (P1-8), документированное решение: 'unsafe-inline' в script-src
      СОХРАНЁН сознательно — App Router инжектит inline flight-скрипты
      (self.__next_f.push) в каждую страницу; nonce-based CSP требует per-request
@@ -80,8 +84,19 @@ const CSP_DIRECTIVES = [
 const CSP_VALUE = CSP_DIRECTIVES.join('; ');
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+/** Заголовки ответов /admin/comics и /api/admin/comics/* (spec 8.1). */
+const COMICS_ADMIN_HEADERS = [
+  { key: 'Cache-Control', value: 'private, no-store' },
+  { key: 'X-Frame-Options', value: 'DENY' },
+  { key: 'Referrer-Policy', value: 'same-origin' },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+];
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  /* Comics-админка (spec 8.2): forbidden() из next/navigation отдаёт HTTP 403
+     для сессии без активной роли в comic_pipeline_actors (app/forbidden.tsx). */
+  experimental: { authInterrupts: true },
   /* S1.1 (аудит 28.09): sharp используется image-прокси /img для транскода (avif/webp)
      и ресайза — нативный пакет, не бандлится webpack'ом, трекается nft в функцию Vercel. */
   serverExternalPackages: ['sharp'],
@@ -124,6 +139,20 @@ const nextConfig: NextConfig = {
             value: CSP_VALUE,
           },
         ],
+      },
+      /* Comics-админка (spec 8.1): private/no-store, запрет framing, same-origin referrer.
+         Отдельные записи, чтобы перекрыть глобальный Referrer-Policy и покрыть /api. */
+      {
+        source: '/admin/comics',
+        headers: COMICS_ADMIN_HEADERS,
+      },
+      {
+        source: '/admin/comics/:path*',
+        headers: COMICS_ADMIN_HEADERS,
+      },
+      {
+        source: '/api/admin/comics/:path*',
+        headers: COMICS_ADMIN_HEADERS,
       },
     ];
   },

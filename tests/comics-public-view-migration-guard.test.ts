@@ -436,7 +436,12 @@ describe('Stage 3 forward migration 20261225000000', () => {
        create/alter/drop any of the nine pinned views or reference them in dynamic SQL.
        Their bodies are frozen at the Stage 3 reference hashes above. */
     const pinnedViewRe = new RegExp(`\\b(?:${PUBLIC_VIEWS.join('|')})\\b`);
-    const later = migrationFiles().filter((name) => name > NEW_MIGRATION);
+    /* Comics pipeline M1 (20261230000002) is the reviewed successor that
+       redefines the nine pinned views with the canonical rights/translation/
+       hosting predicates; every other later migration must stay additive. */
+    const PIPELINE_MIGRATION = '20261230000002_comics_content_pipeline.sql';
+    expect(migrationFiles()).toContain(PIPELINE_MIGRATION);
+    const later = migrationFiles().filter((name) => name > NEW_MIGRATION && name !== PIPELINE_MIGRATION);
     for (const name of later) {
       const nextSql = readFileSync(join(MIGRATIONS_DIR, name), 'utf8');
       const next = sanitizedSql(nextSql);

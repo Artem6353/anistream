@@ -56,10 +56,12 @@ import { parseEmbedOrigins } from './embed';
  */
 
 const REQUEST_TIMEOUT_MS = 6000;
-const REVALIDATE_SECONDS = 300;
 
-/** Заголовок кэширования ответов /api/comics* (CDN + SWR, как у /api/titles). */
-export const COMICS_CACHE_CONTROL = 'public, s-maxage=300, stale-while-revalidate=60';
+/**
+ * Заголовок кэширования ответов /api/comics* (spec 5.1): гейты вычисляются на
+ * каждом SELECT, поэтому публичный/CDN/ISR-кеш запрещён — только private, no-store.
+ */
+export const COMICS_CACHE_CONTROL = 'private, no-store';
 
 type PublicEnv = { url: string; anonKey: string };
 
@@ -90,7 +92,9 @@ async function restGet<T>(query: string, opts: { count?: boolean } = {}): Promis
     res = await fetch(`${env.url}/rest/v1/${query}`, {
       headers,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      next: { revalidate: REVALIDATE_SECONDS },
+      /* Гейты публичных view должны пересчитываться на каждом запросе (spec 5, 9):
+         без Next Data Cache/CDN/ISR — отзыв права скрывает главу сразу, а не через 5 минут. */
+      cache: 'no-store',
     });
   } catch {
     return { ok: false, reason: 'network' };
@@ -523,7 +527,7 @@ export async function getComicChapter(slug: string, chapterId: string): Promise<
 /**
  * Страницы hosted-главы (изображения) в порядке page_number ASC. Читаются
  * ТОЛЬКО из comic_public_chapter_pages (без storage_path): сам файл отдаёт
- * серверный маршрут /api/comics/pages/[page] по короткоживущей signed-ссылке.
+ * серверный streaming-proxy /api/comics/pages/[page] (signed URL не выдаются).
  * Пустой массив — глава не видна, страниц нет или Supabase недоступен.
  */
 export async function getComicChapterPages(chapterId: string): Promise<ComicChapterPage[]> {

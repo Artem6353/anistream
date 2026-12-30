@@ -1,21 +1,37 @@
 name: RLS contracts
-# Аудит 30.09 (волна 2): контракт-тесты RLS-политик.
+# Аудит 30.09 (волна 2): контракт-тесты RLS-политик и Comics Content Pipeline M1.
 #  - prod-oracle: НЕмутирующие оракулы против прода (scripts/check-rls.mjs) —
 #    еженедельно + вручную; ловит дрейф политик живой БД (P0-5).
-#  - local-contracts: полные write-контракты на локальном стеке Supabase
-#    (supabase start = docker + миграции 001…012 из репозитория).
-#    continue-on-error: true ТОЛЬКО до первого зелёного прогона (стек не
-#    превалидирован в песочнице автора); после — снять флаг и сделать гейтом.
+#    На pull_request/push НЕ запускается (никаких обращений к prod из PR).
+#  - comics-views-audit: аудит public-вью Comics + guard-тесты на PGlite.
+#  - comics-pipeline-pglite: PGlite-набор Comics Content Pipeline M1 (spec 10.1)
+#    + юнит-тесты Comics (data/reader rev2/api routes).
+#  - local-contracts: ОБЯЗАТЕЛЬНЫЙ гейт (continue-on-error снят). Локальный
+#    стек Supabase (Docker + миграции репозитория), write-контракты RLS
+#    (tests/rls-contracts.test.ts) и конкурентные интеграционные тесты
+#    Comics Pipeline (tests/integration/comics-pipeline, spec 10.2) через
+#    PostgREST/GoTrue/Storage с реальными JWT.
+#  - comics-e2e: Playwright с моками Supabase для админки и читателя Comics
+#    (spec 10.1); сборка с COMICS_E2E_LOCAL_HTTP=1, чтобы CSP не форсил https
+#    на 127.0.0.1.
 on:
   workflow_dispatch: {}
   schedule:
     - cron: '0 4 * * 1' # понедельник 04:00 UTC
+  pull_request:
+    branches:
+      - integration/aninova-full-stack-2026-12
+      - main
+  push:
+    branches:
+      - integration/aninova-full-stack-2026-12
 
 permissions:
   contents: read
 
 jobs:
   prod-oracle:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,19 +62,43 @@ jobs:
             tests/comics-public-view-definer-guard.test.ts \
             tests/comics-public-views-definer-filters.test.ts
 
-  local-contracts:
+  # Comics Content Pipeline M1 (spec 10.1, уровень PGlite): полный happy path,
+  # гейты прав/источника/контента, view-гейты, guard миграций, админ-хелперы.
+  comics-pipeline-pglite:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
+      - name: Comics Pipeline M1 PGlite suite
+        run: |
+          npx vitest run \
+            tests/comics-pipeline \
+            tests/comics-data.test.ts \
+            tests/comics-reader-rev2.test.ts \
+            tests/comics-api-routes.test.ts
+
+  # Обязательный автоматический QA (spec 10.2): Local Supabase Integration.
+  # Стек поднимается из supabase/config.jsonc (api.schemas включает
+  # comics_internal, seed выключен), миграции применяются из supabase/migrations.
+  local-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - name: install psql client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
       - name: install supabase CLI
         uses: supabase/setup-cli@v1
         with:
           version: latest
-      - name: supabase start (docker stack + migrations 001…012)
+      - name: supabase start (docker stack + migrations)
         run: supabase start
         timeout-minutes: 12
       - name: export local keys
@@ -69,6 +109,48 @@ jobs:
             echo "SUPA_TEST_URL=$(sed -n 's/^API_URL="\(.*\)"$/\1/p' /tmp/supa.env)"
             echo "SUPA_TEST_ANON=$(sed -n 's/^ANON_KEY="\(.*\)"$/\1/p' /tmp/supa.env)"
             echo "SUPA_TEST_SERVICE=$(sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p' /tmp/supa.env)"
+            echo "SUPA_TEST_DB_URL=$(sed -n 's/^DB_URL="\(.*\)"$/\1/p' /tmp/supa.env)"
           } >> "$GITHUB_ENV"
       - name: write-path RLS contracts
         run: npx vitest run tests/rls-contracts.test.ts
+      - name: Comics Pipeline M1 Local Supabase integration (concurrency, spec 10.2)
+        run: npx vitest run tests/integration/comics-pipeline/local-supabase.test.ts
+      - name: supabase stop
+        if: always()
+        run: supabase stop --no-backup
+
+  # Playwright с моками Supabase (spec 10.1): админка Comics (роли, review,
+  # полный поток) и читатель (каталог, hosted-глава, streaming-proxy,
+  # отзыв права). Next-сервер и мок поднимаются самими тестами.
+  comics-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - name: install chromium
+        run: npx playwright install --with-deps chromium
+      - name: build (local http for e2e)
+        run: npm run build
+        env:
+          COMICS_E2E_LOCAL_HTTP: '1'
+      - name: playwright comics (mocks)
+        run: npx playwright test -c playwright.comics.config.ts --reporter=list
+      - name: upload playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comics-e2e-results
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: upload playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comics-e2e-report
+          path: playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
