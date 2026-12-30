@@ -71,6 +71,8 @@ function backend(): 'db' | 'kv' | 'file' {
   return kvEnabled() ? 'kv' : 'file';
 }
 
+let loadingFromFile: Promise<CacheShape> | null = null;
+
 async function load(file: string): Promise<CacheShape> {
   if (memory) return memory;
   if (backend() === 'db' && dbCacheConfigured()) return loadFromDb();
@@ -78,14 +80,20 @@ async function load(file: string): Promise<CacheShape> {
     memory = {};
     return memory;
   }
-  try {
-    memory = JSON.parse(await fs.readFile(file, 'utf8')) as CacheShape;
-    loadedSignature = await readSignature(file);
-  } catch {
-    memory = {};
-    loadedSignature = await readSignature(file);
-  }
-  return memory;
+  if (loadingFromFile) return loadingFromFile;
+  loadingFromFile = (async () => {
+    try {
+      memory = JSON.parse(await fs.readFile(file, 'utf8')) as CacheShape;
+      loadedSignature = await readSignature(file);
+    } catch {
+      memory = {};
+      loadedSignature = await readSignature(file);
+    }
+    return memory!;
+  })().finally(() => {
+    loadingFromFile = null;
+  });
+  return loadingFromFile;
 }
 
 /** Загрузка кэша из Supabase в память (один раз на процесс, с дедупликацией вызовов). */
