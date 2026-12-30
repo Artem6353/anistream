@@ -336,6 +336,17 @@ function startMockSupabase(): Promise<http.Server> {
       res.end(TINY_PNG);
       return;
     }
+    /* Мок Storage API: streaming-proxy читает /storage/v1/object/comic-pages/<path>. */
+    if (url.pathname.startsWith('/storage/v1/object/')) {
+      const objectPath = url.pathname.slice('/storage/v1/object/'.length);
+      if (objectPath.startsWith('comic-pages/')) {
+        res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(TINY_PNG.length), 'cache-control': 'no-store' });
+        res.end(TINY_PNG);
+        return;
+      }
+      send(404, { message: 'not found' });
+      return;
+    }
     if (!url.pathname.startsWith('/rest/v1/')) {
       send(404, { message: 'not found' });
       return;
@@ -427,7 +438,7 @@ function startMockSupabase(): Promise<http.Server> {
         }
         const id = eqValue('id');
         const storagePath = HOSTED_STORAGE_PATHS[id];
-        send(200, storagePath ? [{ id, storage_path: storagePath }] : []);
+        send(200, storagePath ? [{ id, storage_path: storagePath, format: 'png', byte_size: TINY_PNG.length }] : []);
         return;
       }
       case 'comic_public_aliases': {
@@ -621,7 +632,7 @@ test.describe('Comics · читатель на seed-данных (мок Supabas
   test('API на seed-данных: список с кэшем, карточка, 400/404 и 401 прогресса', async ({ request }) => {
     const list = await request.get(`${SEED_BASE}/api/comics?kind=manga`);
     expect(list.status()).toBe(200);
-    expect(list.headers()['cache-control']).toBe('public, s-maxage=300, stale-while-revalidate=60');
+    expect(list.headers()['cache-control']).toBe('private, no-store');
     const listBody = (await list.json()) as {
       available: boolean;
       total: number;
@@ -636,7 +647,7 @@ test.describe('Comics · читатель на seed-данных (мок Supabas
 
     const detail = await request.get(`${SEED_BASE}/api/comics/sousou-no-frieren`);
     expect(detail.status()).toBe(200);
-    expect(detail.headers()['cache-control']).toBe('public, s-maxage=300, stale-while-revalidate=60');
+    expect(detail.headers()['cache-control']).toBe('private, no-store');
     const detailBody = (await detail.json()) as {
       work: { title_ru: string };
       chapters: Array<{ id: string }>;
@@ -779,29 +790,19 @@ test.describe('Comics · читатель на seed-данных (мок Supabas
     await expect(page.locator('[data-testid="comic-related-item"]')).toHaveCount(0);
   });
 
-  test('GB-16 API страницы hosted-главы: 307 на signed URL, байты по редиректу, 404 для скрытой и невалидной', async ({ request }) => {
-    // 1) видимая страница → 307 на короткоживущую signed-ссылку собственного Storage мока
-    const redirect = await request.get(`${SEED_BASE}/api/comics/pages/${HP1}`, { maxRedirects: 0 });
-    expect(redirect.status()).toBe(307);
-    expect(redirect.headers()['location']).toBe(
-      `${MOCK_BASE}${SIGN_PREFIX}comics/hosted/neon/001.png?token=test-signature`,
-    );
-    expect(redirect.headers()['cache-control']).toBe('private, no-store');
-    // Referrer-Policy всего сайта из next.config перекрывает заголовок маршрута; для перехода
-    // на Storage этого достаточно — кросс-доменно уходит только origin, без пути главы.
-    expect(['no-referrer', 'strict-origin-when-cross-origin']).toContain(redirect.headers()['referrer-policy']);
-    expect(redirect.headers()['x-content-type-options']).toBe('nosniff');
-
-    // 2) с переходом по редиректу приходят байты картинки (мок Storage отдаёт PNG)
+  test('GB-16 API страницы hosted-главы: streaming proxy, байты картинки, 404 для скрытой и невалидной', async ({ request }) => {
+    // 1) видимая страница → 200 streaming proxy (signed URL не покидает сервер)
     const image = await request.get(`${SEED_BASE}/api/comics/pages/${HP1}`);
     expect(image.status()).toBe(200);
     expect(image.headers()['content-type']).toBe('image/png');
+    expect(image.headers()['cache-control']).toBe('private, no-store, max-age=0');
+    expect(image.headers()['x-content-type-options']).toBe('nosniff');
     expect(Buffer.from(await image.body()).equals(TINY_PNG)).toBe(true);
 
     // 3) страницы нет в публичном представлении (скрытая/чужая) → 404 и запрет кэша
     const hidden = await request.get(`${SEED_BASE}/api/comics/pages/${HP_HIDDEN}`, { maxRedirects: 0 });
     expect(hidden.status()).toBe(404);
-    expect(hidden.headers()['cache-control']).toBe('no-store');
+    expect(hidden.headers()['cache-control']).toBe('private, no-store');
     expect(await hidden.json()).toEqual({ error: 'page_not_found' });
 
     // 4) невалидный id → 404 без обращения к Storage
