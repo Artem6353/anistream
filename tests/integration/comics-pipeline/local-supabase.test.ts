@@ -498,7 +498,9 @@ run('Comics Pipeline M1 — Local Supabase Integration (spec 10.2)', () => {
     if (revoke.status === 200) {
       /* approve → revoke: итог rejected, события строго подряд. */
       expect(revoke.body.status).toBe('rejected');
-      expect(rightEvents).toEqual(['rights_approved', 'right_revoked']);
+      // comic_pipeline_audit returns newest-first, so reverse before asserting
+      // the chronological order of this concurrent state transition.
+      expect(rightEvents.slice().reverse()).toEqual(['rights_approved', 'right_revoked']);
       expect(hosting?.status).toBe('rejected');
     } else {
       /* revoke увидел pending_review и получил INVALID_STATE: итог approved, события отзыва нет. */
