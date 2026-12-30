@@ -164,6 +164,22 @@ async function updateRun(call, runId, values) {
 async function runRadar() {
   const limit = getLimit();
   const allocations = allocateGroupLimits(limit);
+  // Split multi-type groups into individual type queries for Wikidata resilience.
+  // Each type gets its own cursor key to avoid one heavy query blocking others.
+  const TASKS = [
+    { group: "anime", types: [["Q1107", "anime"]], cursorKey: "anime" },
+    { group: "comics", types: [["Q8274", "manga"]], cursorKey: "comics:manga:Q8274" },
+    { group: "comics", types: [["Q21198342", "manga"]], cursorKey: "comics:manga:Q21198342" },
+    { group: "comics", types: [["Q562214", "manhwa"]], cursorKey: "comics:manhwa" },
+    { group: "comics", types: [["Q754669", "manhua"]], cursorKey: "comics:manhua:Q754669" },
+    { group: "comics", types: [["Q137637896", "manhua"]], cursorKey: "comics:manhua:Q137637896" },
+    { group: "comics", types: [["Q7978994", "webtoon"]], cursorKey: "comics:webtoon" },
+    { group: "comics", types: [["Q14406742", "comic"]], cursorKey: "comics:comic" },
+    { group: "novels", types: [["Q8261", "novel"]], cursorKey: "novels:novel:Q8261" },
+    { group: "novels", types: [["Q1667921", "novel"]], cursorKey: "novels:novel:Q1667921" },
+    { group: "novels", types: [["Q747381", "light_novel"]], cursorKey: "novels:light_novel" },
+    { group: "novels", types: [["Q2552040", "web_novel"]], cursorKey: "novels:web_novel" },
+  ];
   const config = getConfig();
   const supabase = createClient(config.url, config.key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
@@ -188,17 +204,19 @@ async function runRadar() {
     requestsUsed: 0, rateLimited: 0, groupCounts: {}, errors: [] };
 
   try {
-    for (const group of DISCOVERY_GROUPS) {
-      if (stats.recordsSeen > 0) await sleep(10_000);
-      let remaining = allocations[group];
+    for (const task of TASKS) {
+      const group = task.group;
+      const cursorKey = task.cursorKey;
+      if (stats.recordsSeen > 0) await sleep(15_000);
+      let remaining = Math.ceil(allocations[group] / TASKS.filter(t => t.group === group).length);
       let groupSeen = 0;
       while (remaining > 0) {
         if (Date.now() >= deadlineMs) {
-          stats.errors.push(group + ": discovery run deadline reached; resume from checkpoint.");
+          stats.errors.push(cursorKey + ": discovery run deadline reached; resume from checkpoint.");
           break;
         }
         const pageLimit = Math.min(PAGE_SIZE, remaining);
-        const query = buildWikidataQuery({ group, afterQid: cursor[group] ?? null, limit: pageLimit });
+        const query = buildWikidataQuery({ group, types: task.types, afterQid: cursor[cursorKey] ?? null, limit: pageLimit });
         let candidates;
         try {
           candidates = await fetchWikidataPage({
@@ -206,14 +224,14 @@ async function runRadar() {
             onRequest: () => { stats.requestsUsed += 1; },
             onRetry: ({ status, reason }) => {
               if (status === 429) stats.rateLimited += 1;
-              console.warn(`Wikidata retry (${group}): ${reason}${status ? " HTTP " + status : ""}`);
+              console.warn(`Wikidata retry (${cursorKey}): ${reason}${status ? " HTTP " + status : ""}`);
             },
           });
         } catch (error) {
-          stats.errors.push(group + ": " + (error instanceof Error ? error.message : String(error)));
+          stats.errors.push(cursorKey + ": " + (error instanceof Error ? error.message : String(error)));
           break;
         }
-        if (!candidates.length) { cursor[group] = null; break; }
+        if (!candidates.length) { cursor[cursorKey] = null; break; }
 
         const page = [...new Map(candidates.map((row) => [row.qid, row])).values()];
         const persisted = await persistCandidateBatch(db, page, new Date().toISOString());
@@ -224,7 +242,7 @@ async function runRadar() {
         stats.invalidCandidates += persisted.invalid;
         groupSeen += page.length;
         remaining -= page.length;
-        cursor[group] = page.at(-1)?.qid ?? cursor[group] ?? null;
+        cursor[cursorKey] = page.at(-1)?.qid ?? cursor[cursorKey] ?? null;
 
         state = await saveSearchState(db, state, cursor, "partial", null, attempts);
         await updateRun(db, runId, {
@@ -238,10 +256,10 @@ async function runRadar() {
           },
         });
 
-        if (page.length < pageLimit) { cursor[group] = null; break; }
+        if (page.length < pageLimit) { cursor[cursorKey] = null; break; }
         if (remaining > 0) await sleep(5_000);
       }
-      stats.groupCounts[group] = groupSeen;
+      stats.groupCounts[cursorKey] = groupSeen;
     }
 
     const status = stats.errors.length ? "partial" : "completed";
