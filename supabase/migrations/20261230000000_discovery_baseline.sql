@@ -208,17 +208,59 @@ create table if not exists discovery.runs (
 );
 
 -- ---------------------------------------------------------------------------
--- 2. Unique constraints (not covered by inline PK/UNIQUE)
+-- 2. Additional unique constraints (safe DO blocks for IF NOT EXISTS)
 -- ---------------------------------------------------------------------------
-alter table discovery.external_ids add constraint if not exists external_ids_source_key_external_id_key unique (source_key, external_id);
-alter table discovery.installments add constraint if not exists installments_work_id_unit_kind_unit_number_text_language_co_key unique (work_id, unit_kind, unit_number_text, language_code, source_key);
-alter table discovery.language_tracks add constraint if not exists language_tracks_work_id_language_code_source_key_key unique (work_id, language_code, source_key);
-alter table discovery.observations add constraint if not exists observations_entity_type_source_key_source_item_key_payload_key unique (entity_type, source_key, source_item_key, payload_hash);
-alter table discovery.search_state add constraint if not exists discovery_search_state_scope_source_idx unique (scope_type, coalesce(scope_id, '00000000-0000-0000-0000-000000000000'::uuid), source_key);
-alter table discovery.work_relations add constraint if not exists work_relations_from_work_id_to_work_id_relation_type_source_key unique (from_work_id, to_work_id, relation_type, source_key);
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'external_ids_source_key_external_id_key' and conrelid = 'discovery.external_ids'::regclass) then
+    alter table discovery.external_ids add constraint external_ids_source_key_external_id_key unique (source_key, external_id);
+  end if;
+end
+$$;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'installments_work_id_unit_kind_unit_number_text_language_co_key' and conrelid = 'discovery.installments'::regclass) then
+    alter table discovery.installments add constraint installments_work_id_unit_kind_unit_number_text_language_co_key unique (work_id, unit_kind, unit_number_text, language_code, source_key);
+  end if;
+end
+$$;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'language_tracks_work_id_language_code_source_key_key' and conrelid = 'discovery.language_tracks'::regclass) then
+    alter table discovery.language_tracks add constraint language_tracks_work_id_language_code_source_key_key unique (work_id, language_code, source_key);
+  end if;
+end
+$$;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'observations_entity_type_source_key_source_item_key_payload_key' and conrelid = 'discovery.observations'::regclass) then
+    alter table discovery.observations add constraint observations_entity_type_source_key_source_item_key_payload_key unique (entity_type, source_key, source_item_key, payload_hash);
+  end if;
+end
+$$;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'work_relations_from_work_id_to_work_id_relation_type_source_key' and conrelid = 'discovery.work_relations'::regclass) then
+    alter table discovery.work_relations add constraint work_relations_from_work_id_to_work_id_relation_type_source_key unique (from_work_id, to_work_id, relation_type, source_key);
+  end if;
+end
+$$;
+
+-- Expression-based unique for search_state (COALESCE in index, not constraint)
+do $$
+begin
+  if not exists (select 1 from pg_indexes where indexname = 'discovery_search_state_scope_source_idx' and schemaname = 'discovery') then
+    create unique index discovery_search_state_scope_source_idx on discovery.search_state (scope_type, coalesce(scope_id, '00000000-0000-0000-0000-000000000000'::uuid), source_key);
+  end if;
+end
+$$;
 
 -- ---------------------------------------------------------------------------
--- 3. Indexes
+-- 3. Additional indexes
 -- ---------------------------------------------------------------------------
 create index if not exists discovery_installments_work_lang_idx on discovery.installments (work_id, language_code, unit_kind, unit_number);
 create index if not exists discovery_language_tracks_work_language_idx on discovery.language_tracks (work_id, language_code, availability_status);
@@ -243,32 +285,28 @@ alter table discovery.search_state enable row level security;
 alter table discovery.runs enable row level security;
 
 -- Service-role-only policies (deny by default for anon/authenticated)
-do $rls$
-declare t text;
+do $$
+declare
+  t text;
+  pol_name text;
 begin
   for t in select unnest(array[
     'franchises','works','work_relations','installments','external_ids',
     'language_tracks','sources','observations','search_state','runs'
   ]) loop
-    execute format(
-      'create policy if not exists %I on discovery.%I for all to service_role using (true) with check (true)',
-      'discovery_' || t || '_service_all', t
-    );
+    pol_name := 'discovery_' || t || '_service_all';
+    if not exists (
+      select 1 from pg_policies
+      where schemaname = 'discovery' and tablename = t and policyname = pol_name
+    ) then
+      execute format(
+        'create policy %I on discovery.%I for all to service_role using (true) with check (true)',
+        pol_name, t
+      );
+    end if;
   end loop;
 end
-$rls$;
-
--- ---------------------------------------------------------------------------
--- 5. Foreign keys (deferred to avoid circular dependency issues)
--- ---------------------------------------------------------------------------
--- works.franchise_id -> franchises.id (already inline, ON DELETE SET NULL)
--- works already has franchise_id FK inline
--- external_ids.work_id -> works.id (ON DELETE CASCADE)
--- installments.work_id -> works.id (ON DELETE CASCADE)
--- language_tracks.work_id -> works.id (ON DELETE CASCADE)
--- work_relations.from_work_id -> works.id (ON DELETE CASCADE)
--- work_relations.to_work_id -> works.id (ON DELETE CASCADE)
--- runs.resumed_from -> runs.id (ON DELETE SET NULL)
+$$;
 
 -- ===========================================================================
 -- End of Discovery baseline migration.
