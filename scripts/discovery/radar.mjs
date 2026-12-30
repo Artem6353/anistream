@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { allocateGroupLimits, buildWikidataQuery, DISCOVERY_GROUPS, fetchWikidataPage } from "./wikidata.mjs";
+import { buildAniListQuery, fetchAniListPage, normalizeAniListCandidate } from "./anilist.mjs";
+import { findDuplicate, deduplicateCandidates } from "./dedup.mjs";
 import {
   createDiscoveryRpc,
   createObservations,
@@ -258,6 +260,67 @@ async function runRadar() {
 
         if (page.length < pageLimit) { cursor[cursorKey] = null; break; }
         if (remaining > 0) await sleep(5_000);
+      }
+      stats.groupCounts[cursorKey] = groupSeen;
+    }
+
+
+    // === AniList phase (multi-source) ===
+    const anilistMediaTypes = ['anime', 'manga'];
+    for (const mt of anilistMediaTypes) {
+      if (Date.now() >= deadlineMs) {
+        stats.errors.push('anilist:' + mt + ': discovery run deadline reached.');
+        break;
+      }
+      const cursorKey = 'anilist:' + mt;
+      let page = 1;
+      let hasMore = true;
+      let groupSeen = 0;
+      while (hasMore && groupSeen < 50) {
+        if (Date.now() >= deadlineMs) break;
+        try {
+          const result = await fetchAniListPage({ mediaType: mt, page, perPage: 50 });
+          if (!result.items.length) break;
+
+          const candidates = result.items
+            .map(item => normalizeAniListCandidate(item, mt))
+            .filter(Boolean);
+
+          const keys = candidates.map(c => c.canonicalKey);
+          const existingRows = await findWorks(db, keys);
+          const existingKeySet = new Set(existingRows.map(r => r.canonical_key));
+          const newCandidates = candidates.filter(c => !existingKeySet.has(c.canonicalKey));
+
+          if (newCandidates.length) {
+            await createWorks(db, 'anilist', newCandidates.map(c => ({
+              canonical_key: c.canonicalKey,
+              media_type: c.mediaType,
+              part_kind: 'main',
+              title_primary: c.titlePrimary,
+              title_original: c.titleOriginal,
+              title_ru: c.titleRu,
+              title_en: c.titleEn,
+              release_status: 'unknown',
+              metadata_status: 'needs_review',
+              publication_review_status: 'pending_review',
+              source_key: 'anilist',
+              source_url: c.sourceUrl,
+              confidence: 0.7,
+              metadata: c.metadata,
+            })));
+            stats.worksCreated += newCandidates.length;
+          }
+
+          stats.recordsSeen += candidates.length;
+          stats.duplicatesSkipped += (candidates.length - newCandidates.length);
+          groupSeen += candidates.length;
+          hasMore = result.hasNextPage && groupSeen < 50;
+          page++;
+          await new Promise(r => setTimeout(r, 1000));
+        } catch (error) {
+          stats.errors.push('anilist:' + mt + ': ' + (error instanceof Error ? error.message : String(error)));
+          break;
+        }
       }
       stats.groupCounts[cursorKey] = groupSeen;
     }
