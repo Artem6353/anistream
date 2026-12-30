@@ -457,21 +457,6 @@ describe('GB-16 schema: kinds, constraints, private bucket', () => {
   });
 });
 
-describe('DIAGSEED', () => {
-  it('dump', async () => {
-    const fs = await import('node:fs');
-    const rights = await rows("select work_id::text, reading_source_id::text as src, permission, status, valid_from::text, valid_until::text, territories::text as terr, chapters_all, language, import_id::text as imp, reviewed_by, reviewed_at is not null as has_rev_at, evidence_ref from public.comic_rights where work_id = '" + W.main + "' order by permission, src nulls first");
-    const src = await rows("select id::text, source_name, reading_mode, language, is_active, terms_review_status, terms_url, terms_checked_at is not null as chk, terms_reviewed_by from public.comic_reading_sources where work_id = '" + W.main + "' order by id");
-    const ch = await rows("select id::text, reading_source_id::text as src, availability, language, published_at::text as pub, current_date::text as today, chapter_kind, page_count from public.comic_chapters where work_id = '" + W.main + "' order by id");
-    const pg = await rows("select chapter_id::text, count(*)::int as n from public.comic_chapter_pages group by 1");
-    const tx = await rows("select chapter_id::text, language, char_length(btrim(content)) as len from public.comic_chapter_texts");
-    const w = await rows("select publication_status, published_at::text as pub, title_ru_status, is_adult, content_rating_status, metadata_review_status, current_timestamp::text as now from public.comic_works where id = '" + W.main + "'");
-    const hv = await rows('select count(*)::int as n from public.comic_public_hosted_chapters');
-    const mv = await rows('select count(*)::int as n from public.comic_public_works');
-    fs.writeFileSync('C:/Users/artem/AppData/Local/Temp/opencode/diag2.json', JSON.stringify({ rights, src, ch, pg, tx, w, hv, mv }, null, 1));
-  });
-});
-
 describe('GB-16 views: comic_public_hosted_chapters', () => {
   it('returns exactly the hosted chapters of public works with valid hosting rights', async () => {
     expect(await visibleIds('comic_public_hosted_chapters')).toEqual([...HOSTED_PUBLIC_CHAPTERS].sort());

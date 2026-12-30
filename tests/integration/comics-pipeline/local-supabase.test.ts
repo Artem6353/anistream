@@ -95,7 +95,13 @@ function ok(r: HttpResult, label = ''): any {
 
 function err(r: HttpResult, code: string, messagePart?: string): any {
   expect(r.status, `ожидалась ошибка ${code}, получено ${r.status}: ${r.text.slice(0, 300)}`).toBeGreaterThanOrEqual(400);
-  expect(r.status, `ожидалась ошибка ${code}, получено 2xx: ${r.text.slice(0, 300)}`).toBeLessThan(500);
+  // Direct PostgREST exposes raised SQLSTATE 55000 as HTTP 500. The Next.js
+  // admin route maps the same domain conflict to HTTP 409 for browser clients.
+  if (code === '55000') {
+    expect(r.status, `SQLSTATE 55000 via PostgREST: ${r.text.slice(0, 300)}`).toBe(500);
+  } else {
+    expect(r.status, `ожидалась клиентская ошибка ${code}: ${r.text.slice(0, 300)}`).toBeLessThan(500);
+  }
   expect(r.body?.code, `код ошибки (${r.text.slice(0, 300)})`).toBe(code);
   if (messagePart) expect(String(r.body?.message ?? '')).toContain(messagePart);
   return r.body;
@@ -537,7 +543,16 @@ run('Comics Pipeline M1 — Local Supabase Integration (spec 10.2)', () => {
     expect(verificationStatus).toBe('pending');
 
     /* Регистрация текста и публикация тоже невозможны без права. */
-    await registerText(s);
+    err(
+      await rpc(users.op1.token, 'comic_register_text', {
+        p_chapter_id: s.chapterText,
+        p_content: TEXT_RAW,
+        p_format: 'markdown',
+        p_request_key: `text-rev-${s.tag}`,
+      }),
+      '55000',
+      'GATE_FAILED',
+    );
     const publish = await rpc(users.pub.token, 'comic_publish', { p_work_id: s.workId, p_request_key: `publish-rev-${s.tag}` });
     expect(publish.status).toBeGreaterThanOrEqual(400);
     expect(String(publish.body.message)).toContain('GATE_FAILED');
