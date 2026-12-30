@@ -34,7 +34,7 @@ The target is a candidate-processing budget, not a promise that every run will c
 
 The `discovery` schema is intentionally **not** exposed to the Supabase Data API (`PGRST106` for direct `discovery.*` requests is expected and stays in place). Direct PostgREST table access — `supabase.schema("discovery").from(...)` or `/rest/v1/<table>` with `Accept-Profile: discovery` — is not used anywhere. Do not expose `discovery` to `anon` or `authenticated` to make the workflow green.
 
-All reads and writes go through ten `SECURITY DEFINER` functions in `public` (the schema exposed by the Data API), defined by the manually applied migration `supabase/migrations/20261221030941_discovery_rpc_architecture_b.sql` (rollback: `supabase/rollback/20261221030941_discovery_rpc_architecture_b_rollback.sql`):
+All reads and writes go through ten `SECURITY DEFINER` functions in `public` (the schema exposed by the Data API), defined by the forward migration `supabase/migrations/20261230010000_discovery_rpc_architecture_b.sql` (rollback: `supabase/rollback/20261230010000_discovery_rpc_architecture_b_rollback.sql`). This version follows the observed staging ledger head and the Comics M1 migration pair; see [the staging baseline note](DISCOVERY-STAGING-BASELINE.md) before applying it.
 
 - `public.discovery_rpc_source_get`, `discovery_rpc_search_state_get`, `discovery_rpc_search_state_save`
 - `public.discovery_rpc_run_create`, `discovery_rpc_run_update`

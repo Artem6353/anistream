@@ -8,16 +8,22 @@
 --   (SHA256 6d6dd3f6a2ff9bc9a60d596dcf10956759142f03ba8f5d238d66119c4dea5407, rev. 1E.1).
 --   The forward body below (begin; ... commit;) is byte-for-byte identical to the candidate.
 --
+-- Migration version: 20261230010000. The previous draft used 20261221030941,
+-- which predates the observed staging ledger head (20261227030000) and the
+-- Comics M1 migrations 20261230000001/20261230000002. Keep this forward version
+-- after those migrations so CLI ordering is monotonic when Comics M1 lands.
+--
 -- Review and apply MANUALLY to the AniNova STAGING project only (owner action via
 -- psql/SQL editor as role postgres). This migration is not executed by GitHub Actions,
--- and it has not been applied to staging or production when it was committed.
+-- and it has not been applied to staging or production.
 --
 -- Prerequisites (must already exist on the target project; this migration does NOT
 -- create or alter them):
 --   * schema discovery with tables discovery.sources, discovery.search_state,
 --     discovery.runs, discovery.works, discovery.observations
---     (on staging the discovery schema was created out-of-band; the foundation
---     migration is not part of this branch);
+--     (the current staging project has a 10-table discovery schema, created
+--     out-of-band; no exact foundation migration source was found in available Git
+--     history. See docs/DISCOVERY-STAGING-BASELINE.md);
 --   * roles anon, authenticated, service_role (standard Supabase roles).
 --   The migration does not change any table, grant, RLS policy or exposed schema in
 --   `discovery`; it creates only functions in `public`.
@@ -34,7 +40,7 @@
 --     publication_review_status = 'pending_review', metadata_status = 'needs_review',
 --     release_status = 'unknown', part_kind = 'main'.
 --
--- Rollback: supabase/rollback/20261221030941_discovery_rpc_architecture_b_rollback.sql
+-- Rollback: supabase/rollback/20261230010000_discovery_rpc_architecture_b_rollback.sql
 --   (DROP FUNCTION only; does not touch discovery.* tables, grants or RLS).
 -- =============================================================================
 
