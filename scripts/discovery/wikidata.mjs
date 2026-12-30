@@ -31,8 +31,8 @@ function safeLimit(value) {
 /**
  * @param {{ group: string, afterQid?: string | null, limit?: number }} options
  */
-export function buildWikidataQuery({ group, afterQid = null, limit = 100 }) {
-  const classes = TYPE_GROUPS[group];
+export function buildWikidataQuery({ group, types = null, afterQid = null, limit = 100 }) {
+  const classes = types || TYPE_GROUPS[group];
   if (!classes) throw new Error("Unsupported discovery group: " + group);
   const pageLimit = safeLimit(limit);
   if (afterQid !== null && !/^Q[1-9][0-9]*$/.test(String(afterQid))) throw new Error("Invalid Wikidata cursor.");
@@ -45,10 +45,6 @@ export function buildWikidataQuery({ group, afterQid = null, limit = 100 }) {
   (GROUP_CONCAT(DISTINCT ?mappedType; separator="|") AS ?mediaTypes)
   (MIN(?labelRu) AS ?ru)
   (MIN(?labelEn) AS ?en)
-  (MIN(?labelJa) AS ?ja)
-  (MIN(?descriptionRu) AS ?descriptionRu)
-  (MIN(?descriptionEn) AS ?descriptionEn)
-  (MIN(?publishedAt) AS ?publishedAt)
 WHERE {
   VALUES (?class ?mappedType) {
     ${values}
@@ -57,10 +53,6 @@ WHERE {
   ${cursorFilter}
   OPTIONAL { ?item rdfs:label ?labelRu. FILTER(LANG(?labelRu) = "ru") }
   OPTIONAL { ?item rdfs:label ?labelEn. FILTER(LANG(?labelEn) = "en") }
-  OPTIONAL { ?item rdfs:label ?labelJa. FILTER(LANG(?labelJa) = "ja") }
-  OPTIONAL { ?item schema:description ?descriptionRu. FILTER(LANG(?descriptionRu) = "ru") }
-  OPTIONAL { ?item schema:description ?descriptionEn. FILTER(LANG(?descriptionEn) = "en") }
-  OPTIONAL { ?item wdt:P577 ?publishedAt. }
 }
 GROUP BY ?item
 ORDER BY ?item

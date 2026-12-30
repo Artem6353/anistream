@@ -189,6 +189,7 @@ async function runRadar() {
 
   try {
     for (const group of DISCOVERY_GROUPS) {
+      if (stats.recordsSeen > 0) await sleep(10_000);
       let remaining = allocations[group];
       let groupSeen = 0;
       while (remaining > 0) {
@@ -238,7 +239,7 @@ async function runRadar() {
         });
 
         if (page.length < pageLimit) { cursor[group] = null; break; }
-        if (remaining > 0) await sleep(2_000);
+        if (remaining > 0) await sleep(5_000);
       }
       stats.groupCounts[group] = groupSeen;
     }
