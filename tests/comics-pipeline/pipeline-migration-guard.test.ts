@@ -175,11 +175,12 @@ describe('Comics pipeline migration 2 — static guard', () => {
     expect(migrationRaw.length).toBeGreaterThan(100_000);
     const versions = readdirSync(MIGRATIONS_DIR).filter((n) => n.includes('2026123000000'));
     expect(versions.sort()).toEqual([
+      '20261230000000_discovery_baseline.sql',
       '20261230000001_comics_rights_pipeline_fields.sql',
       '20261230000002_comics_content_pipeline.sql',
     ]);
     const allLater = readdirSync(MIGRATIONS_DIR).filter((n) => n.endsWith('.sql')).sort();
-    expect(allLater.slice(-2)).toEqual(versions.sort());
+    expect(allLater.slice(-3)).toEqual(versions.sort());
     expect(migrationRaw).toContain('Depends on 20261230000001_comics_rights_pipeline_fields.sql');
   });
 
