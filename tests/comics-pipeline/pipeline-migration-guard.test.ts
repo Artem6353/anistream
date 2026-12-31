@@ -28,6 +28,47 @@ const ROOT = resolve(import.meta.dirname, '..', '..');
 const MIGRATIONS_DIR = join(ROOT, 'supabase', 'migrations');
 const MIGRATION = '20261230000002_comics_content_pipeline.sql';
 
+/** Comics M1 migration family (Discovery baseline + rights + content pipeline). */
+const M1_BASELINE = '20261230000000_discovery_baseline.sql';
+const M1_RIGHTS = '20261230000001_comics_rights_pipeline_fields.sql';
+const M1_CONTENT = '20261230000002_comics_content_pipeline.sql';
+const M1_EXPECTED: readonly string[] = [M1_BASELINE, M1_RIGHTS, M1_CONTENT];
+const M1_ID_PREFIX = '2026123000000';
+
+/**
+ * Validates the Comics M1 migration family without assuming that M1 is the last
+ * thing in supabase/migrations. Unrelated migrations that land after
+ * 20261230000002 (for example 20261230010000_discovery_rpc_architecture_b.sql)
+ * are allowed; missing, reordered, duplicated or foreign M1 ids are not.
+ * Returns a list of human-readable errors (empty === valid).
+ */
+function validateM1MigrationOrder(files: readonly string[]): string[] {
+  const errors: string[] = [];
+  const sorted = files.filter((n) => n.endsWith('.sql')).sort();
+  const version = (n: string) => n.slice(0, 14);
+
+  const byVersion = new Map<string, string[]>();
+  for (const n of sorted) byVersion.set(version(n), [...(byVersion.get(version(n)) ?? []), n]);
+  for (const [v, list] of byVersion) {
+    if (list.length > 1) errors.push('duplicate migration version ' + v + ': ' + list.join(', '));
+  }
+
+  for (const expected of M1_EXPECTED) {
+    if (!sorted.includes(expected)) errors.push('missing Comics M1 migration ' + expected);
+  }
+  for (const n of sorted) {
+    if (n.startsWith(M1_ID_PREFIX) && !M1_EXPECTED.includes(n)) {
+      errors.push('unknown migration inside the Comics M1 id range ' + M1_ID_PREFIX + '*: ' + n);
+    }
+  }
+
+  const order = M1_EXPECTED.map((n) => sorted.indexOf(n));
+  if (order.every((i) => i >= 0) && !(order[0] < order[1] && order[1] < order[2])) {
+    errors.push('Comics M1 migrations are out of order; expected ' + M1_EXPECTED.join(' -> '));
+  }
+  return errors;
+}
+
 const VIEW_REFS: Record<string, { md5: string; len: number }> = {
   comic_public_adaptations: { md5: 'd65a97f45144f971e4c7ef81a0ee9e4f', len: 635 },
   comic_public_aliases: { md5: 'd43ad739156c84bb564364f7ba0179cd', len: 380 },
@@ -171,17 +212,55 @@ const migrationRaw = existsSync(join(MIGRATIONS_DIR, MIGRATION))
 const migrationCode = stripSql(migrationRaw);
 
 describe('Comics pipeline migration 2 — static guard', () => {
-  it('exists exactly once as the latest migration and depends on migration 1', () => {
+  it('ships the M1 family exactly once, in order, and depends on migration 1', () => {
     expect(migrationRaw.length).toBeGreaterThan(100_000);
-    const versions = readdirSync(MIGRATIONS_DIR).filter((n) => n.includes('2026123000000'));
-    expect(versions.sort()).toEqual([
-      '20261230000000_discovery_baseline.sql',
-      '20261230000001_comics_rights_pipeline_fields.sql',
-      '20261230000002_comics_content_pipeline.sql',
-    ]);
-    const allLater = readdirSync(MIGRATIONS_DIR).filter((n) => n.endsWith('.sql')).sort();
-    expect(allLater.slice(-3)).toEqual(versions.sort());
+    const allSql = readdirSync(MIGRATIONS_DIR).filter((n) => n.endsWith('.sql'));
+    /* Later independent migrations (e.g. Discovery RPC Architecture B) are allowed;
+       what matters is that the M1 family itself is present exactly once, in order. */
+    expect(validateM1MigrationOrder(allSql)).toEqual([]);
+    const versions = allSql.filter((n) => n.includes('2026123000000')).sort();
+    expect(versions).toEqual([...M1_EXPECTED]);
     expect(migrationRaw).toContain('Depends on 20261230000001_comics_rights_pipeline_fields.sql');
+  });
+
+  it('regression fixtures: later independent migration passes, broken M1 order fails', () => {
+    const earlier = '20261227030000_notifications_automation.sql';
+    const later = '20261230010000_discovery_rpc_architecture_b.sql';
+    /* Valid: independent Discovery migration that sorts after M1 must not break the guard. */
+    expect(validateM1MigrationOrder([earlier, M1_BASELINE, M1_RIGHTS, M1_CONTENT, later])).toEqual([]);
+    /* Valid: an unrelated migration between M1 files is still ordered by timestamp. */
+    expect(validateM1MigrationOrder([M1_BASELINE, M1_RIGHTS, M1_CONTENT, '20261231000000_unrelated.sql'])).toEqual([]);
+    /* Invalid: content and rights swapped (content shipped under the earlier timestamp). */
+    const swapped = validateM1MigrationOrder([
+      M1_BASELINE,
+      '20261230000001_comics_content_pipeline.sql',
+      '20261230000002_comics_rights_pipeline_fields.sql',
+    ]);
+    expect(swapped.length).toBeGreaterThan(0);
+    expect(swapped.join(' ')).toContain('unknown migration inside the Comics M1 id range');
+    /* Invalid: a missing M1 migration. */
+    const missing = validateM1MigrationOrder([M1_BASELINE, M1_CONTENT, later]);
+    expect(missing.join(' ')).toContain('missing Comics M1 migration ' + M1_RIGHTS);
+    expect(validateM1MigrationOrder([M1_RIGHTS, M1_CONTENT])).toEqual(
+      expect.arrayContaining(['missing Comics M1 migration ' + M1_BASELINE]),
+    );
+    /* Invalid: duplicate migration version id inside M1 range. */
+    const dup = validateM1MigrationOrder([
+      M1_BASELINE,
+      M1_RIGHTS,
+      '20261230000001_comics_rights_pipeline_fields_copy.sql',
+      M1_CONTENT,
+    ]);
+    expect(dup.join(' ')).toContain('duplicate migration version 20261230000001');
+    /* Invalid: unrelated duplicate timestamp outside M1. */
+    const dupOther = validateM1MigrationOrder([
+      M1_BASELINE,
+      M1_RIGHTS,
+      M1_CONTENT,
+      '20261230010000_discovery_rpc_architecture_b.sql',
+      '20261230010000_other_change.sql',
+    ]);
+    expect(dupOther.join(' ')).toContain('duplicate migration version 20261230010000');
   });
 
   it('installs no event trigger', () => {
