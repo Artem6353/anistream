@@ -5,6 +5,7 @@
  * Проверка на проде 12.10.2026: /feed, /clubs, /forum, /quiz, /messages и
  * /profile/settings отдавали title главной и пустой canonical.
  * Теперь это серверная обёртка с metadata, а прежний компонент живёт в components/pages/. */
+import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import AdminLoginPageClient from '@/components/pages/AdminLoginPageClient';
 
@@ -17,5 +18,10 @@ export const metadata: Metadata = {
 };
 
 export default function AdminLoginPage() {
-  return <AdminLoginPageClient />;
+  /* Comics-админка (spec 8.1): клиент читает ?next= через useSearchParams — нужен Suspense-барьер. */
+  return (
+    <Suspense fallback={null}>
+      <AdminLoginPageClient />
+    </Suspense>
+  );
 }

@@ -496,6 +496,15 @@ beforeAll(async () => {
        current_date + 5, null, 'https://example.test/filters/rights/ch-17', 'filter-reviewer', now()),
       ('${W.draft}', 'e2000000-0000-4000-8000-000000000018', 'chapter_link', 'approved',
        current_date - 30, null, 'https://example.test/filters/rights/ch-18', 'filter-reviewer', now());
+
+    /* Canonical right predicate (20261230000002): approved rights need explicit validity
+       and territory coverage; NULL valid_until is fail-closed. */
+    update public.comic_rights r
+       set valid_until = coalesce(r.valid_until, current_date + 365),
+           territories = coalesce(r.territories, array['RU', 'WORLDWIDE']),
+           chapters_all = true
+     where r.status = 'approved'
+       and r.work_id in (select id from public.comic_works where internal_key like 'comic:filter:%');
   `);
 }, 180_000);
 

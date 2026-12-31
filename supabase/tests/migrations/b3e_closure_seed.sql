@@ -39,14 +39,20 @@ values
    'https://example.test/closure/chapters/1')
 on conflict (id) do nothing;
 
+-- Rights rows below are wholly synthetic test fixtures. The finite dates and RU
+-- territory exercise the current fail-closed public-view contract; they do not
+-- represent evidence or authorization for any real work.
 insert into public.comic_rights (work_id, reading_source_id, permission, status,
-  valid_from, valid_until, evidence_ref, reviewed_by, reviewed_at)
+  valid_from, valid_until, evidence_ref, reviewed_by, reviewed_at,
+  territories, chapters_all, language, rights_holder, legal_basis)
 values
   ('c10e0000-0000-4000-8000-000000000001', null, 'metadata', 'approved',
-   current_date - 30, null, 'https://example.test/rights/metadata', 'closure-reviewer', now()),
+   current_date - 30, current_date + 365, 'https://example.test/rights/metadata', 'closure-reviewer', now(),
+   array['RU']::text[], true, 'ru', 'Synthetic B3 closure fixture', 'Synthetic test data; no real rights'),
   ('c10e0000-0000-4000-8000-000000000001', 'c10e0000-0000-4000-8000-000000000101',
-   'chapter_link', 'approved', current_date - 30, null,
-   'https://example.test/rights/chapter-link', 'closure-reviewer', now());
+   'chapter_link', 'approved', current_date - 30, current_date + 365,
+   'https://example.test/rights/chapter-link', 'closure-reviewer', now(),
+   array['RU']::text[], true, 'ru', 'Synthetic B3 closure fixture', 'Synthetic test data; no real rights');
 
 insert into public.comic_adaptations (id, anime_id, comic_work_id, raw_relation_type,
   direction, confidence_level, basis, is_primary, source_name, source_url,

@@ -138,6 +138,15 @@ beforeAll(async () => {
        current_date - 30, null, 'https://example.test/rights/contract-flip',
        'contract-reviewer', now());
 
+    /* Canonical right predicate (20261230000002): approved rights carry explicit validity
+       and territory coverage; NULL valid_until is fail-closed. */
+    update public.comic_rights r
+       set valid_until = coalesce(r.valid_until, current_date + 365),
+           territories = coalesce(r.territories, array['RU', 'WORLDWIDE']),
+           chapters_all = true
+     where r.status = 'approved'
+       and r.work_id in (select id from public.comic_works where internal_key like 'comic:test:contract-%');
+
     insert into public.comic_adaptations (id, anime_id, comic_work_id, raw_relation_type,
       direction, confidence_level, basis, is_primary, source_name, source_url,
       verification_status, is_public)

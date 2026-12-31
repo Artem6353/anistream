@@ -195,7 +195,9 @@ describe('comics/data: listComics', () => {
     expect(headers.apikey).toBe(ANON);
     expect(headers.Authorization).toBe(`Bearer ${ANON}`);
     expect(headers.Prefer).toBe('count=exact');
-    expect((init as { next?: { revalidate?: number } }).next?.revalidate).toBe(300);
+    /* Гейты view не кешируются в Next Data Cache: запрос идёт с cache: no-store. */
+    expect((init as RequestInit).cache).toBe('no-store');
+    expect((init as { next?: { revalidate?: number } }).next?.revalidate).toBeUndefined();
   });
 
   it('сеть упала / не-2xx / не-JSON → available:false без исключения', async () => {
@@ -262,8 +264,10 @@ describe('comics/data: нормализаторы', () => {
     expect(normalizeComicProgress(null)).toBeNull();
   });
 
-  it('COMICS_CACHE_CONTROL — публичный s-maxage 300 + SWR', () => {
-    expect(COMICS_CACHE_CONTROL).toBe('public, s-maxage=300, stale-while-revalidate=60');
+  it('COMICS_CACHE_CONTROL — private, no-store (гейты считаются на каждом SELECT)', () => {
+    expect(COMICS_CACHE_CONTROL).toBe('private, no-store');
+    expect(COMICS_CACHE_CONTROL).not.toMatch(/public|s-maxage|stale-while-revalidate/);
+    expect(COMICS_CACHE_CONTROL).not.toContain('max-age=');
   });
 });
 

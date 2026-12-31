@@ -90,12 +90,13 @@ const P = {
   cBoth1: 'f4000000-0000-4000-8000-000000000004',
 } as const;
 
-const HOSTED_PUBLIC_CHAPTERS = [C.img, C.text, C.both, C.undated, C.novelText] as const;
+/* C.undated is hidden since 20261230000002: hosted chapters require a non-null due published_at. */
+const HOSTED_PUBLIC_CHAPTERS = [C.img, C.text, C.both, C.novelText] as const;
 const PUBLIC_PAGES = [P.cImg1, P.cImg2, P.cImg3, P.cBoth1] as const;
-const PUBLIC_TEXT_CHAPTERS = [C.text, C.both, C.undated, C.novelText] as const;
+const PUBLIC_TEXT_CHAPTERS = [C.text, C.both, C.novelText] as const;
 const HOSTED_HIDDEN_CHAPTERS: Array<{ label: string; ids: string[] }> = [
   { label: 'empty content', ids: [C.empty] },
-  { label: 'chapter availability/language/date', ids: [C.chapterEn, C.futureChapter, C.hiddenChapter] },
+  { label: 'chapter availability/language/date', ids: [C.chapterEn, C.futureChapter, C.hiddenChapter, C.undated] },
   { label: 'reading source gates', ids: [C.sourceInactive, C.sourceEn, C.termsPending, C.embedMode] },
   {
     label: 'hosting right gates',
@@ -154,6 +155,17 @@ beforeAll(async () => {
       'https://example.test/rev2/rights/metadata/' || w.slug, 'rev2-reviewer', now()
     from public.comic_works w
     where w.internal_key like 'comic:rev2:%' and w.id <> '${W.noMetaRight}';
+
+    /* Canonical RU translation right (20261230000002): hosted views require an approved
+       work-level translation right with language='ru' covering the chapter. */
+    insert into public.comic_rights (work_id, reading_source_id, permission, status,
+      valid_from, valid_until, territories, chapters_all, language, evidence_ref, reviewed_by, reviewed_at)
+    select w.id, null, 'translation', 'approved', current_date - 30, current_date + 365,
+      array['RU', 'WORLDWIDE'], true, 'ru',
+      'https://example.test/rev2/rights/translation/' || w.slug, 'rev2-reviewer', now()
+    from public.comic_works w
+    where w.internal_key like 'comic:rev2:%' and w.id <> '${W.noMetaRight}';
+
 
     /* Hosted reading sources on the two public works. */
     insert into public.comic_reading_sources (id, work_id, source_name, reading_mode, language,
@@ -245,9 +257,9 @@ beforeAll(async () => {
     insert into public.comic_chapters (id, work_id, reading_source_id, chapter_number,
       chapter_number_text, chapter_kind, language, page_count, published_at, date_precision,
       availability, source_url, embed_url) values
-      ('${C.img}', '${W.main}', '${S.img}', 1, '1', 'regular', 'ru', 0, current_date - 3, 'day', 'public', null, null),
+      ('${C.img}', '${W.main}', '${S.img}', 1, '1', 'regular', 'ru', 3, current_date - 3, 'day', 'public', null, null),
       ('${C.text}', '${W.main}', '${S.text}', 2, '2', 'regular', 'ru', 0, current_date - 2, 'day', 'public', null, null),
-      ('${C.both}', '${W.main}', '${S.both}', 3, '3', 'regular', 'ru', 0, current_date - 1, 'day', 'public', null, null),
+      ('${C.both}', '${W.main}', '${S.both}', 3, '3', 'regular', 'ru', 1, current_date - 1, 'day', 'public', null, null),
       ('${C.undated}', '${W.main}', '${S.text}', 4, '4', 'regular', 'ru', 0, null, 'unknown', 'public', null, null),
       ('${C.empty}', '${W.main}', '${S.empty}', 5, '5', 'regular', 'ru', 0, current_date - 1, 'day', 'public', null, null),
       /* One-gate chapter negatives: every one has non-empty RU text below. */
@@ -282,6 +294,14 @@ beforeAll(async () => {
     select s.work_id, s.id, 'hosting', 'approved', current_date - 30, null,
       'https://example.test/rev2/rights/hosting/neg/' || s.source_name, 'rev2-reviewer', now()
     from public.comic_reading_sources s where s.source_name like 'Rev2 Neg %';
+
+    /* Legacy rights carry explicit validity and territory coverage (NULL valid_until is fail-closed). */
+    update public.comic_rights r
+       set valid_until = coalesce(r.valid_until, current_date + 365),
+           territories = coalesce(r.territories, array['RU', 'WORLDWIDE']),
+           chapters_all = true
+     where r.status = 'approved'
+       and r.work_id in (select id from public.comic_works where internal_key like 'comic:rev2:%');
 
     insert into public.comic_chapters (id, work_id, reading_source_id, chapter_number,
       chapter_number_text, chapter_kind, language, page_count, published_at, date_precision,
@@ -477,7 +497,7 @@ describe('GB-16 views: comic_public_hosted_chapters', () => {
     });
     /* Both pages and text: images win, page_count is real, word_count still reported. */
     expect(byId[C.both]).toMatchObject({ content_type: 'images', page_count: 1, word_count: 2 });
-    expect(byId[C.undated]).toMatchObject({ content_type: 'text', page_count: 0, published_at: null });
+    expect(byId[C.undated]).toBeUndefined();
     expect(byId[C.novelText]).toMatchObject({
       work_id: W.novel,
       reading_mode: 'licensed_hosted',
