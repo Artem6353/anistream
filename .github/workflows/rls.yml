@@ -97,7 +97,9 @@ jobs:
       - name: install supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # 3.6.0 = версия локальной проверки и supabase/config.jsonc (CLI 3.6).
+          # Pinned: version: latest резолвится через GitHub API и падал «rate limit exceeded».
+          version: 3.6.0
       - name: supabase start (docker stack + migrations)
         run: supabase start
         timeout-minutes: 12
