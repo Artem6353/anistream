@@ -20,7 +20,7 @@ const NEW_USER = 'c1000000-0000-4000-8000-000000000002';
 let db: any;
 
 beforeAll(async () => {
-  db = await createHarness({ all: true, skip: ['20261227030000_notifications_automation.sql'] });
+  db = await createHarness({ all: true, skip: ['20261213000001_notification_preferences.sql', '20261227030000_notifications_automation.sql'] });
   await db.exec(`
     create table public.notification_preferences (
       user_id uuid primary key references auth.users(id) on delete cascade,
