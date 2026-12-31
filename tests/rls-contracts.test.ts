@@ -108,15 +108,17 @@ run('RLS-контракты (локальный стек Supabase)', () => {
     expect(DENIED).toContain(del.status);
   });
 
-  it('profile_history: видит только владелец (002: history_own), anon — пусто', async () => {
+  it('profile_history: видит только владелец, anon — отказ (20261209: revoke anon), чужой — пусто', async () => {
     const ins = await rest('service', 'POST', 'profile_history', { user_id: aliceUid, slug: 'rls-contract', episode: 1, updated_at: new Date().toISOString() });
     expect(ins.status).toBe(201);
+    // 20261209_aninova_b4_unified_auth_profile_library.sql: revoke all on public.profile_history from anon.
     const anon = await rest('anon', 'GET', `profile_history?user_id=eq.${encodeURIComponent(aliceUid)}&select=slug`);
-    expect(anon.status).toBe(200);
-    expect(((await anon.json()) as unknown[]).length).toBe(0);
+    expect(DENIED, 'anon must not read profile_history').toContain(anon.status);
     const mine = await rest(aliceTok, 'GET', `profile_history?user_id=eq.${encodeURIComponent(aliceUid)}&select=slug`);
+    expect(mine.status).toBe(200);
     expect(((await mine.json()) as unknown[]).length).toBeGreaterThan(0);
     const foreign = await rest(bobTok, 'GET', `profile_history?user_id=eq.${encodeURIComponent(aliceUid)}&select=slug`);
+    expect(foreign.status).toBe(200);
     expect(((await foreign.json()) as unknown[]).length).toBe(0);
   });
 });
