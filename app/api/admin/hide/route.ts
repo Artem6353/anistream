@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { adminCookieName, verifyAdminCookie } from '@/lib/admin-auth';
-import { setTitleHidden } from '@/lib/catalog';
+import { getTitle, setTitleHidden } from '@/lib/catalog';
+import { revalidateTitleChange } from '@/lib/revalidate-title';
 import { log } from '@/lib/logger';
 
 /**
@@ -38,10 +39,17 @@ export async function POST(request: Request) {
   }
   if (!result.found) return NextResponse.json({ error: 'тайтл не найден' }, { status: 404 });
 
-  /* Инвалидируем ISR-кэш: страница тайтла (404/200), карта сайта и все списки,
-     где он мог быть. В DB-режиме in-memory кэш уже обновлён внутри
-     setTitleHidden(), поэтому достаточно сбросить RSC/ISR-слой. */
-  revalidatePath('/anime/' + slug);
-  revalidatePath('/', 'layout');
-  return NextResponse.json({ ok: true, slug, hidden, source: result.source });
+  /* Инвалидируем ISR-кэш точечно (P0, 2026-12): литеральные срезы (страница тайтла,
+     главная, каталог, индексы, топ/сезоны/расписание/подборки и жанровые страницы
+     именно его жанров) + динамические маршруты каталога с type='page'
+     (/genre/[slug], /genre/[slug]/[page], /season/[slug]). Hide и show идут одним
+     путём. Раньше здесь был revalidatePath('/', 'layout'), инвалидировавший весь
+     сайт (≈780 страниц) после каждого скрытия — лавина ISR-записей. В DB-режиме
+     in-memory кэш уже обновлён внутри setTitleHidden(). */
+  const title = getTitle(slug);
+  const { paths, failed } = revalidateTitleChange(revalidatePath, { slug, genres: title?.genres });
+  if (failed.length) {
+    log('warn', 'admin hide: revalidate failed for some paths', { slug, failed });
+  }
+  return NextResponse.json({ ok: true, slug, hidden, source: result.source, revalidated: paths.length });
 }

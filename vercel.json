@@ -1,0 +1,8 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "automation/catalog-sync": false,
+      "backups": false
+    }
+  }
+}

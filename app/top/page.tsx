@@ -7,7 +7,9 @@ import { JsonLd, breadcrumbsLd, itemListLd } from '@/components/system/JsonLd';
 import { getProvidersConfig } from '@/lib/config/providers.config';
 import { clampToSentence } from '@/lib/text';
 
-export const revalidate = 3600;
+/* P0 (2026-12): 3600 → 21600 (6 ч). Страница — срез каталога (до ~1,7 МБ HTML+RSC
+   у /top), обновление каталога приходит с деплоем; см. lib/cache-policy.ts. */
+export const revalidate = 21600;
 export const metadata: Metadata = {
   title: 'ТОП-250 аниме по оценкам зрителей',
   description: 'Топ-250 аниме по оценке AniList: лучшие сериалы и полнометражки с русскими описаниями, жанрами и рейтингом.',

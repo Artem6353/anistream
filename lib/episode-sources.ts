@@ -1,5 +1,6 @@
 import type { EpisodeSource, EpisodeSources } from '@/lib/providers/types';
 import { normalizeProviderUrl, rewriteAniboom, rewriteCvh } from '@/lib/providers/url';
+import { DATA_REVALIDATE } from '@/lib/cache-policy';
 
 /**
  * Реестр источников видео (аудит 2026-10, ТЗ 1.6/1.7).
@@ -45,14 +46,16 @@ type UrlRow = {
   status: string | null;
 };
 
-async function rest<T>(path: string): Promise<T[] | null> {
+async function rest<T>(path: string, revalidateSec: number = DATA_REVALIDATE.episodeSources): Promise<T[] | null> {
   if (!dbReady()) return null;
   try {
     const res = await fetch(`${SUPA_URL}/rest/v1/${path}`, {
       headers: { apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}` },
       signal: AbortSignal.timeout(5000),
-      /* ISR-кэш: страницы серий ревалидируются сами, не дёргаем БД на каждый запрос. */
-      next: { revalidate: 600 },
+      /* ISR-кэш: страницы серий ревалидируются раз в сутки (ISR_REVALIDATE.episode).
+         P0 (2026-12): было 600 с — это опускало эффективный ISR страницы серии
+         с 86400 до 10 минут. Узкий вызывающий (/api/availability) передаёт свой TTL. */
+      next: { revalidate: revalidateSec },
     });
     if (!res.ok) return null;
     const rows = (await res.json()) as T[];
@@ -63,7 +66,10 @@ async function rest<T>(path: string): Promise<T[] | null> {
 }
 
 /** Есть ли у тайтла хотя бы один рабочий источник (для robots/index и зелёной точки). */
-export async function titleHasSources(title: { slug: string; anilistId: number }): Promise<boolean> {
+export async function titleHasSources(
+  title: { slug: string; anilistId: number },
+  opts: { revalidate?: number } = {},
+): Promise<boolean> {
   /* Аудит 2026-10: файловый fallback (cacheEntriesForSlug) здесь намеренно ОТКЛЮЧЕН.
    * Он поднимал в память .cache/providers-resolve-cache.json (98 МБ): на машине
    * с 1 ГБ RAM серверный процесс падал в «FATAL ERROR: Reached heap limit» прямо
@@ -74,6 +80,7 @@ export async function titleHasSources(title: { slug: string; anilistId: number }
   if (!SUPA_URL || !SUPA_KEY) return false;
   const rows = await rest<{ anime_id: number }>(
     `episode_sources?anime_id=eq.${title.anilistId}&status=eq.ok&select=anime_id&limit=1`,
+    opts.revalidate,
   );
   return (rows?.length ?? 0) > 0;
 }

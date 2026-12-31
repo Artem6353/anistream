@@ -6,7 +6,9 @@ import { PosterCard } from '@/components/anime/PosterCard';
 import { JsonLd, breadcrumbsLd, itemListLd } from '@/components/system/JsonLd';
 import { getProvidersConfig } from '@/lib/config/providers.config';
 
-export const revalidate = 3600;
+/* P0 (2026-12): 3600 → 21600 (6 ч). Страница — срез каталога (до ~1,7 МБ HTML+RSC
+   у /top), обновление каталога приходит с деплоем; см. lib/cache-policy.ts. */
+export const revalidate = 21600;
 
 /* SEO-9 (01.10): сезон-хабы «аниме сезона весна-2026» — интент «список сезона»,
    уникальная редакционная сводка из данных + перелинковка пред/след сезон. */

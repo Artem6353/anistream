@@ -14,6 +14,9 @@ const SERVICE = process.env.SUPABASE_SERVICE_KEY ?? '';
  * Без сессии или без подписок — пустой ответ (прежнее поведение для анонимов).
  */
 
+/* Приватные данные подписок: маршрут всегда динамический, в публичный/ISR-кэш не попадает. */
+export const dynamic = 'force-dynamic';
+
 export async function POST(request: Request) {
   if (!SUPA_URL || !SERVICE) return NextResponse.json({ items: [] }, { status: 409 });
   const me = await verifiedUid(request);

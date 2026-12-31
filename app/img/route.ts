@@ -44,6 +44,15 @@ export const runtime = 'nodejs';
 
 type Fmt = 'avif' | 'webp' | 'jpeg' | 'orig';
 
+/* P0 (Vercel, 2026-12): дедупликация одновременных одинаковых запросов варианта.
+   Популярный постер/баннер на холодном крае приходит несколькими параллельными
+   запросами (браузер + prefetch + краулеры) — раньше каждый инстанс заново тянул
+   оригинал и запускал sharp. Теперь один in-process job на ключ url|fmt|w|q,
+   остальные ждут его результат (Fluid Active CPU и Fast Origin Transfer ниже). */
+type VariantOk = { buf: Buffer; type: string };
+type VariantErr = { error: { status: number; body: Record<string, string> } };
+const inflight = new Map<string, Promise<VariantOk | VariantErr>>();
+
 /**
  * Image-proxy v2 (W7 + S1.1): постеры/баннеры/кадры идут через /img?url=…
  * Контракт ?url= сохранён (старые вызовы работают), добавлены:
@@ -117,25 +126,40 @@ async function getImage(request: Request) {
     return respond(hit.buf, mimeForExt(hit.ext), fmtParam === 'auto' || !sp.has('fmt'));
   }
 
+  let job = inflight.get(key);
+  if (!job) {
+    job = produceVariant(key, parsed, fmt, w, q).finally(() => {
+      inflight.delete(key);
+    });
+    inflight.set(key, job);
+  }
+  const result = await job;
+  if ('error' in result) return NextResponse.json(result.error.body, { status: result.error.status });
+  return respond(result.buf, result.type, fmtParam === 'auto' || !sp.has('fmt'));
+}
+
+/** Скачивает оригинал, транскодирует и кладёт вариант в /tmp-кэш. Ошибки — данными,
+ *  чтобы один и тот же результат могли безопасно получить несколько ожидающих запросов. */
+async function produceVariant(key: string, parsed: URL, fmt: Fmt, w: number, q: number): Promise<VariantOk | VariantErr> {
   let up: Response;
   try {
     up = await fetchAllowed(parsed);
   } catch {
-    return NextResponse.json({ error: 'upstream timeout' }, { status: 504 });
+    return { error: { status: 504, body: { error: 'upstream timeout' } } };
   }
-  if (!up.ok) return NextResponse.json({ error: 'upstream ' + up.status }, { status: 502 });
+  if (!up.ok) return { error: { status: 502, body: { error: 'upstream ' + up.status } } };
   const upstreamType = (up.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase() || guessMime(parsed.pathname);
   /* Только изображения: иначе 400 (не 502) — клиент понял, что запросил не картинку. */
   if (!upstreamType.startsWith('image/') || !ALLOWED_UPSTREAM_TYPES.includes(upstreamType)) {
-    return NextResponse.json({ error: 'not an image' }, { status: 415 });
+    return { error: { status: 415, body: { error: 'not an image' } } };
   }
   const declared = Number(up.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > MAX_UPSTREAM_BYTES) {
-    return NextResponse.json({ error: 'image too large' }, { status: 413 });
+    return { error: { status: 413, body: { error: 'image too large' } } };
   }
   const buf = Buffer.from(await up.arrayBuffer());
   if (buf.length > MAX_UPSTREAM_BYTES) {
-    return NextResponse.json({ error: 'image too large' }, { status: 413 });
+    return { error: { status: 413, body: { error: 'image too large' } } };
   }
 
   let outBuf = buf;
@@ -173,7 +197,7 @@ async function getImage(request: Request) {
 
   const storeExt = outType === 'image/avif' ? '.avif' : outType === 'image/webp' ? '.webp' : outType === 'image/png' ? '.png' : '.jpg';
   void persist(path.join(DIR, key + storeExt), outBuf);
-  return respond(outBuf, outType, fmtParam === 'auto' || !sp.has('fmt'));
+  return { buf: outBuf, type: outType };
 }
 
 function respond(body: Buffer, contentType: string, vary: boolean): Response {

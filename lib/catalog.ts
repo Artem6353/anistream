@@ -2,6 +2,7 @@ import type { CardTitle, CatalogQuery, CatalogResult, Title } from './types';
 import { promises as fsp, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { rankTitles, searchCatalog, type SearchQuery, type SearchResult } from './search';
+import { DATA_REVALIDATE } from './cache-policy';
 
 /**
  * Каталог читается из файла на рантайме (сервер-only): JSON на 5000+ тайтлов
@@ -228,7 +229,11 @@ async function fetchExtrasRows<T>(path: string): Promise<T[] | null> {
     const res = await fetch(`${SUPA_URL}/rest/v1/${path}`, {
       headers: { apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}` },
       signal: AbortSignal.timeout(EXTRAS_TIMEOUT_MS),
-      cache: 'no-store',
+      /* P0 (2026-12): cache:'no-store' внутри ISR-страницы /anime/[slug] в Next 16
+         превращает её из статической в динамическую (или обнуляет ISR). Связи и
+         персонажи меняются редко — кладём их в data-кэш на сутки, как и саму
+         страницу (ISR_REVALIDATE.title). */
+      next: { revalidate: DATA_REVALIDATE.titleExtras },
     });
     if (!res.ok) return null;
     const rows = (await res.json()) as unknown;
