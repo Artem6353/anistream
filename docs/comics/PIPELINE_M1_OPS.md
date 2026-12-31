@@ -6,11 +6,17 @@
 - `supabase/migrations/20261230000001_comics_rights_pipeline_fields.sql`
 - `supabase/migrations/20261230000002_comics_content_pipeline.sql`
 
-Статус: миграции проверены в PGlite (локально) и подготовлены к Local Supabase Integration (CI,
-Docker); на staging `lbuqkcwlvqfyfzwgokdu` на момент написания НЕ применялись. Production
-`zroevqmqnsyglyodgunz` не затрагивается.
+Статус (обновлено 2026-12-31 по read-only preflight staging): миграции `20261230000001` и
+`20261230000002` записаны в ledger staging `lbuqkcwlvqfyfzwgokdu` и фактически применены
+(таблицы `public.comic_pipeline_*` с RLS, 16 пользовательских RPC в `public`, закрытая схема
+`comics_internal`, bucket `comic-pages` private). Live lifecycle НЕ пройден: на staging нет
+synthetic-пользователей, `comics_internal` не экспонирована в PostgREST, свежий backup/PITR
+не подтверждён. Детали и owner actions — раздел 8. Production не затрагивается.
 
 ## 1. Preflight (read-only, выполнять до применения)
+
+> Чек-лист ниже описывает состояние ДО применения M1 (историческая справка).
+> Фактическое post-apply состояние staging на 2026-12-31 — в разделе 8.
 
 Готовые средства:
 
@@ -50,6 +56,9 @@ Docker); на staging `lbuqkcwlvqfyfzwgokdu` на момент написани�
 RPC через `supabase.schema('comics_internal').rpc(...)`. PostgREST по умолчанию экспонирует только
 `public` — без экспонирования `comics_internal` ответы будут `PGRST106` / `42501`.
 
+Факт на 2026-12-31: staging НЕ экспонирует `comics_internal` (REST `Accept-Profile: comics_internal`
+→ HTTP 406 `PGRST106`, exposed только `public, graphql_public`). Owner confirmation требуется (раздел 8).
+
 Миграция 2 НЕ меняет список exposed-схем (это настройка проекта, не SQL-миграция):
 
 - **Local / CI**: в репозитории лежит `supabase/config.jsonc` (CLI 3.6): `api.schemas` =
@@ -59,7 +68,7 @@ RPC через `supabase.schema('comics_internal').rpc(...)`. PostgREST по у�
 - **Staging (hosted)**: Dashboard → Project Settings → API → Exposed schemas — добавить
   `comics_internal` (или `alter role authenticator set pgrst.db_schemas = ...` + `NOTIFY pgrst, 'reload config'`).
   Безопасность: миграция 2 делает `revoke all on schema comics_internal from public, anon, authenticated;
-  grant usage on schema comics_internal to service_role;` — даже при экспонировании схемы
+grant usage on schema comics_internal to service_role;` — даже при экспонировании схемы
   `anon`/`authenticated` получат `42501`, а `service_role` — доступ только к 4 внутренним RPC
   (`comic_verifier_fetch`, `comic_confirm_content`, `comic_reject_content_verification`,
   `comic_sync_expiry`) и helper-функциям. Перед включением всё равно перепроверить гранты в preflight.
@@ -149,7 +158,7 @@ restore из дампа). После появления реальных дан�
   `tests/e2e/comics-mock.ts` читает `.next/routes-manifest.json` и требует пересборку, если флаг не
   совпал со сборкой.
 - **Кеш**: `lib/comics/data.ts` — `cache: 'no-store'` для чтения Comics, `COMICS_CACHE_CONTROL =
-  'private, no-store'` для ответов `/api/comics/*`; `/comics*` — `force-dynamic`.
+'private, no-store'` для ответов `/api/comics/*`; `/comics*` — `force-dynamic`.
 - **Кеширующие слои перед приложением** (CDN/Cloudflare): `/api/comics/*`, `/api/admin/*`,
   `/admin/*`, персональные разделы и `/comics*` не кешировать.
 
@@ -174,3 +183,62 @@ restore из дампа). После появления реальных дан�
 Локально без Docker: PGlite-набор, unit-тесты, typecheck/lint, Playwright с моками и сборка проходят;
 Local Supabase Integration запускается только в CI (или локально при установленном Docker Desktop:
 `supabase start` + `SUPA_TEST_*` из `supabase status --output env`).
+
+## 8. Фактическое состояние staging (read-only preflight 2026-12-31) и owner actions
+
+Источник: Management API `POST /v1/projects/lbuqkcwlvqfyfzwgokdu/database/query` (SELECT-only) и
+REST probe с `Accept-Profile: comics_internal`; логи `_local-work/w3-staging-state*.log`.
+
+### 8.1. Что уже есть на staging
+
+- Ledger: 45 записей; последние: `20261230010000`, `20261230000002`, `20261230000001`,
+  `20261230000000`, `20261227030000`. M1 записаны: `20261230000001` (26 statements, md5
+  `9621699278ee810d0335c01c0427ed36`), `20261230000002` (185 statements, stmt_len 229586, md5
+  `3b3192051e39c8081d18d5d81a1887a7`). Повторно применять M1 нельзя.
+- Таблицы pipeline — в схеме `public` (НЕ в `comics_internal`): `comic_pipeline_actors`,
+  `comic_pipeline_imports`, `comic_pipeline_import_items`, `comic_pipeline_requests`,
+  `comic_pipeline_events`, `comic_pipeline_verification_requests`; RLS включён у всех шести
+  (`relrowsecurity=true`), строк 0 во всех. (Ранняя заметка «таблиц нет» была ошибкой probe:
+  запрос шёл в `comics_internal` — там их и не должно быть по спецификации.)
+- Пользовательские RPC — в `public` (16 шт.): `comic_pipeline_whoami`, `comic_import_view`,
+  `comic_pipeline_queue`, `comic_pipeline_audit`, `comic_stage_import`, `comic_submit_import`,
+  `comic_review_metadata`, `comic_review_rights`, `comic_review_source_terms`, `comic_reject_import`,
+  `comic_request_page_verification`, `comic_register_text`, `comic_publish`, `comic_revoke_right`,
+  `comic_withdraw_publication`, `comic_storage_page_upload_allowed`; ACL = `postgres` +
+  `authenticated` (EXECUTE только у authenticated).
+- Закрытая схема `comics_internal`: 20 функций; `nspacl = {postgres=UC/postgres, service_role=U/postgres}`;
+  EXECUTE у `service_role` только для `comic_verifier_fetch`, `comic_confirm_content`,
+  `comic_reject_content_verification`, `comic_sync_expiry` (как в спеке 4.1). У helper-функций
+  `format_mime`, `try_date`, `validate_manifest` EXECUTE остался у PUBLIC по умолчанию, но без
+  USAGE на схему вызвать их нельзя (наблюдение, не блокер).
+- Storage: bucket `comic-pages` существует: `public=false`, `file_size_limit=20971520`,
+  `allowed_mime_types={image/webp,image/avif,image/jpeg,image/png}`, создан 2026-12-27T21:24:25Z,
+  объектов 0; policy `comic_pages_insert_operator` (INSERT, `authenticated`) есть.
+- Synthetic Auth users на `@example.test`: 0. Акторов в `comic_pipeline_actors`: 0.
+- `comics_internal` НЕ экспонирована: REST `Accept-Profile: comics_internal` → HTTP 406 `PGRST106`
+  («Only the following schemas are exposed: public, graphql_public»). Пользовательские RPC — в
+  `public`, но `app/api/comics/pipeline/verify-content/route.ts` и
+  `app/api/cron/comics-expiry/route.ts` вызывают `supabase.schema('comics_internal').rpc(...)` —
+  без экспонирования они получат `PGRST106`.
+- Расхождение ledger: в backup `2026-12-30T0646Z` было 53 записи, сейчас 45; 4 discovery-миграции
+  (включая `20261230010000` в старой редакции, без `works_resolve`/`works_merge`) появились
+  2026-12-30T23:24–23:48Z без логов/backup. Требует объяснения владельцем (см.
+  `_local-work/w4-evidence.md`).
+
+### 8.2. Owner actions перед live lifecycle (W3.B–D)
+
+1. Подтвердить backup/PITR: свежий backup staging (после 2026-12-30T23:48Z) с restore rehearsal или
+   подтверждённый PITR (§2.1). Без этого staging-write не выполняется.
+2. Подтвердить/добавить `comics_internal` в Exposed schemas (Dashboard → Project Settings → API →
+   Exposed schemas) — либо письменно одобрить альтернативу (перенос service-only вызовов в `public`
+   RPC с EXECUTE только для `service_role`; это код-изменение, не staging-настройка). USAGE на схему
+   есть только у `service_role`; `anon`/`authenticated` получат `42501`.
+3. Подтвердить bucket `comic-pages` (уже private, 20 MiB, mime-фильтр) — не пересоздавать.
+4. Создать 3 synthetic Auth users на `@example.test` (разные user_id) через разрешённый
+   dashboard/admin flow (email rate limit не обходить) и выдать роли INSERT в `comic_pipeline_actors`:
+   `operator@example.test` → `operator`, `reviewer@example.test` → `rights_reviewer`,
+   `publisher@example.test` → `publisher` (SQL выполняет владелец от `postgres`; точные user_id
+   подставляются из `auth.users`).
+5. Только после п.1–4: lifecycle import → submit → rights review → publish → reader → revoke →
+   access denied → audit → cleanup по плану W3.C (TEST_ONLY manifest; точечное удаление только
+   созданных строк/файлов; после CLI-write — `cli_login_roles=0`).
