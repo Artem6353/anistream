@@ -1,11 +1,13 @@
 -- Rollback for 20261230010000_discovery_rpc_architecture_b.sql (Architecture B discovery RPC).
 -- Owner action only, run as role postgres in a single transaction.
--- Drops the 10 public.discovery_rpc_* RPC and 2 internal helpers.
+-- Drops the 12 public.discovery_rpc_* RPC and 2 internal helpers.
 -- Does NOT touch discovery.* tables, grants, RLS policies or exposed schemas.
 
 begin;
 drop function if exists public.discovery_rpc_observations_create(text, jsonb);
 drop function if exists public.discovery_rpc_observations_find(text, text[]);
+drop function if exists public.discovery_rpc_works_merge(uuid, jsonb);
+drop function if exists public.discovery_rpc_works_resolve(jsonb);
 drop function if exists public.discovery_rpc_works_touch(uuid[], timestamp with time zone);
 drop function if exists public.discovery_rpc_works_create(text, jsonb);
 drop function if exists public.discovery_rpc_works_find(text[]);

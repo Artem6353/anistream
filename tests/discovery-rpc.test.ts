@@ -12,11 +12,14 @@ import {
   findWorks,
   getSourceRow,
   loadSearchState as loadSearchStateRpc,
+  mergeWorks,
+  resolveWorks,
   saveSearchState as saveSearchStateRpc,
   touchWorks,
   updateRun as updateRunRpc,
 } from "../scripts/discovery/rpc.mjs";
 import {
+  ANILIST_SOURCE_KEY,
   loadSearchState,
   persistCandidateBatch,
   requireApprovedSource,
@@ -24,6 +27,7 @@ import {
   toObservation,
   toWorkRow,
   updateRun,
+  withNewWorkMetadata,
 } from "../scripts/discovery/radar.mjs";
 import {
   assertApprovedSourceRow,
@@ -61,14 +65,16 @@ const NEXT_ACTION =
   "Continue the per-domain Wikidata QID cursors; corroborate candidates with primary sources; do not infer RU availability, rights, chapters, or reader eligibility.";
 
 describe("AniNova Discovery RPC layer (architecture B)", () => {
-  it("declares exactly the 10 discovery RPC functions and no internal helper", () => {
+  it("declares exactly the 12 discovery RPC functions and no internal helper", () => {
     const names = Object.values(DISCOVERY_RPC);
-    expect(names).toHaveLength(10);
-    expect(new Set(names).size).toBe(10);
+    expect(names).toHaveLength(12);
+    expect(new Set(names).size).toBe(12);
     for (const name of names) {
       expect(name).toMatch(/^discovery_rpc_[a-z_]+$/);
       expect(name).not.toContain("assert");
     }
+    expect(DISCOVERY_RPC.worksResolve).toBe("discovery_rpc_works_resolve");
+    expect(DISCOVERY_RPC.worksMerge).toBe("discovery_rpc_works_merge");
   });
 
   it("calls supabase.rpc(name, args) and returns data", async () => {
@@ -105,6 +111,8 @@ describe("AniNova Discovery RPC layer (architecture B)", () => {
   it("maps low-level helpers to the right RPC names and arguments", async () => {
     const { call, rpc } = rpcCall((name) => {
       if (name === "discovery_rpc_works_find") return ok([]);
+      if (name === "discovery_rpc_works_resolve") return ok([{ id: "work-resolved", canonical_key: "anilist:anime:1" }]);
+      if (name === "discovery_rpc_works_merge") return ok(1);
       if (name === "discovery_rpc_works_touch") return ok(2);
       if (name === "discovery_rpc_observations_find") return ok([{ payload_hash: "a".repeat(64) }]);
       if (name === "discovery_rpc_observations_create") return ok(1);
@@ -117,6 +125,11 @@ describe("AniNova Discovery RPC layer (architecture B)", () => {
     });
 
     await expect(findWorks(call, ["wikidata:Q1"])).resolves.toEqual([]);
+    await expect(resolveWorks(call, [])).resolves.toEqual([]);
+    await expect(resolveWorks(call, [{ type: "mal_anime", value: "1" }])).resolves.toEqual([
+      { id: "work-resolved", canonical_key: "anilist:anime:1" },
+    ]);
+    await expect(mergeWorks(call, "work-1", { title_ru: "Тайтл" })).resolves.toBe(1);
     await expect(touchWorks(call, [], "2026-12-21T00:00:00.000Z")).resolves.toBe(0);
     await expect(touchWorks(call, ["id-1", "id-2"], "2026-12-21T00:00:00.000Z")).resolves.toBe(2);
     await expect(findObservations(call, "wikidata", ["b".repeat(64)])).resolves.toEqual([{ payload_hash: "a".repeat(64) }]);
@@ -133,6 +146,8 @@ describe("AniNova Discovery RPC layer (architecture B)", () => {
 
     expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
       "discovery_rpc_works_find",
+      "discovery_rpc_works_resolve",
+      "discovery_rpc_works_merge",
       "discovery_rpc_works_touch",
       "discovery_rpc_observations_find",
       "discovery_rpc_observations_create",
@@ -156,6 +171,13 @@ describe("AniNova Discovery RPC layer (architecture B)", () => {
       p_next_action: null,
     });
     expect(rpc).toHaveBeenCalledWith("discovery_rpc_works_find", { p_canonical_keys: ["wikidata:Q1"] });
+    expect(rpc).toHaveBeenCalledWith("discovery_rpc_works_resolve", {
+      p_identities: [{ type: "mal_anime", value: "1" }],
+    });
+    expect(rpc).toHaveBeenCalledWith("discovery_rpc_works_merge", {
+      p_work_id: "work-1",
+      p_patch: { title_ru: "Тайтл" },
+    });
     expect(rpc).toHaveBeenCalledWith("discovery_rpc_works_touch", {
       p_work_ids: ["id-1", "id-2"],
       p_observed_at: "2026-12-21T00:00:00.000Z",
@@ -172,11 +194,124 @@ describe("AniNova Discovery RPC layer (architecture B)", () => {
   });
 });
 
+describe("AniNova Discovery RPC layer — resolveWorks / mergeWorks fail-closed helpers", () => {
+  it("resolveWorks short-circuits an empty or missing identity list without calling the RPC", async () => {
+    const { call, rpc } = rpcCall(() => ok([{ id: "work-1", canonical_key: "wikidata:Q1" }]));
+    await expect(resolveWorks(call, [])).resolves.toEqual([]);
+    await expect(resolveWorks(call, null as unknown as [])).resolves.toEqual([]);
+    await expect(resolveWorks(call, undefined as unknown as [])).resolves.toEqual([]);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("resolveWorks returns an empty list for an empty or null RPC payload", async () => {
+    const empty = rpcCall(() => ok([]));
+    await expect(resolveWorks(empty.call, [{ type: "mal_anime", value: "1" }])).resolves.toEqual([]);
+    const nullPayload = rpcCall(() => ok(null));
+    await expect(resolveWorks(nullPayload.call, [{ type: "mal_anime", value: "1" }])).resolves.toEqual([]);
+  });
+
+  it("resolveWorks wraps RPC errors with the operation prefix and code", async () => {
+    const { call } = rpcCall(() => fail("identity count must be 1..400 (got 0)", "22023"));
+    await expect(resolveWorks(call, [{ type: "mal_anime", value: "1" }]))
+      .rejects.toThrow(/Cannot resolve discovery works by external IDs: identity count must be 1..400/);
+  });
+
+  it("resolveWorks passes the identity list unchanged as p_identities", async () => {
+    const { call, rpc } = rpcCall(() => ok([]));
+    const identities = [
+      { type: "anilist_anime", value: "16498" },
+      { type: "mal_anime", value: "16498" },
+      { type: "wikidata", value: "Q696837" },
+    ];
+    await resolveWorks(call, identities);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("discovery_rpc_works_resolve", { p_identities: identities });
+  });
+
+  it("mergeWorks rejects a missing or non-string work id without calling the RPC", async () => {
+    const { call, rpc } = rpcCall(() => ok(1));
+    await expect(mergeWorks(call, "", { metadata: {} })).rejects.toThrow("Cannot merge discovery metadata: missing work id");
+    await expect(mergeWorks(call, null as unknown as string, { metadata: {} })).rejects.toThrow(/missing work id/);
+    await expect(mergeWorks(call, 42 as unknown as string, { metadata: {} })).rejects.toThrow(/missing work id/);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("mergeWorks rejects a null, array or non-object patch without calling the RPC", async () => {
+    const { call, rpc } = rpcCall(() => ok(1));
+    await expect(mergeWorks(call, "work-1", null as unknown as object)).rejects.toThrow("Cannot merge discovery metadata: patch must be an object");
+    await expect(mergeWorks(call, "work-1", [1] as unknown as object)).rejects.toThrow(/patch must be an object/);
+    await expect(mergeWorks(call, "work-1", "patch" as unknown as object)).rejects.toThrow(/patch must be an object/);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("mergeWorks accepts a row count of 1 (number or decimal string '1') and returns it", async () => {
+    const numeric = rpcCall(() => ok(1));
+    await expect(mergeWorks(numeric.call, "work-1", { title_ru: "Тайтл" })).resolves.toBe(1);
+    expect(numeric.rpc).toHaveBeenCalledWith("discovery_rpc_works_merge", {
+      p_work_id: "work-1",
+      p_patch: { title_ru: "Тайтл" },
+    });
+    const asString = rpcCall(() => ok("1"));
+    await expect(mergeWorks(asString.call, "work-1", {})).resolves.toBe(1);
+  });
+
+  it("mergeWorks fails closed when the target work is missing (row count 0)", async () => {
+    const { call } = rpcCall(() => ok(0));
+    await expect(mergeWorks(call, "work-missing", { metadata: {} }))
+      .rejects.toThrow("Cannot merge discovery metadata: expected exactly 1 updated row, got 0");
+  });
+
+  it("mergeWorks treats a row count > 1 as an error", async () => {
+    const { call } = rpcCall(() => ok(2));
+    await expect(mergeWorks(call, "work-1", { metadata: {} }))
+      .rejects.toThrow(/Cannot merge discovery metadata: expected exactly 1 updated row, got 2/);
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["string '0'", "0"],
+    ["string '2'", "2"],
+    ["empty string", ""],
+    ["non-numeric string", "one"],
+    ["fraction 1.5", 1.5],
+    ["negative -1", -1],
+    ["boolean true", true],
+    ["object", { count: 1 }],
+    ["array", [1]],
+  ])("mergeWorks rejects an invalid row count payload: %s", async (_label, data) => {
+    const { call } = rpcCall(() => ok(data));
+    await expect(mergeWorks(call, "work-1", { metadata: {} }))
+      .rejects.toThrow(/Cannot merge discovery metadata: (invalid row count payload|expected exactly 1 updated row)/);
+  });
+
+  it("mergeWorks propagates RPC errors with the operation prefix, function name and code", async () => {
+    const { call } = rpcCall(() => fail("discovery_rpc_works_merge: unsupported patch field", "22023"));
+    await expect(mergeWorks(call, "work-1", { title_ru: "x" }))
+      .rejects.toThrow(/Cannot merge discovery metadata: discovery_rpc_works_merge: unsupported patch field/);
+  });
+});
+
 describe("AniNova Radar — source permission check and search state via RPC", () => {
   it("accepts an approved metadata-only Wikidata source row", async () => {
     const { call, rpc } = rpcCall(() => ok([APPROVED_SOURCE]));
-    await expect(requireApprovedSource(call)).resolves.toBeUndefined();
+    await expect(requireApprovedSource(call)).resolves.toEqual(APPROVED_SOURCE);
     expect(rpc).toHaveBeenCalledWith("discovery_rpc_source_get", { p_source_key: "wikidata" });
+  });
+
+  it("checks the AniList source row with its own key and label", async () => {
+    const anilistRow = { ...APPROVED_SOURCE, source_key: "anilist" };
+    const approved = rpcCall(() => ok([anilistRow]));
+    await expect(requireApprovedSource(approved.call, ANILIST_SOURCE_KEY)).resolves.toEqual(anilistRow);
+    expect(approved.rpc).toHaveBeenCalledWith("discovery_rpc_source_get", { p_source_key: "anilist" });
+
+    const missing = rpcCall(() => ok([]));
+    await expect(requireApprovedSource(missing.call, ANILIST_SOURCE_KEY))
+      .rejects.toThrow(/AniList is not approved for metadata discovery/);
+
+    const language = rpcCall(() => ok([{ ...anilistRow, language_availability_allowed: true }]));
+    await expect(requireApprovedSource(language.call, ANILIST_SOURCE_KEY))
+      .rejects.toThrow(/AniList must not assert language availability/);
   });
 
   it.each([
@@ -446,6 +581,9 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
     qid: "Q2",
     canonicalKey: "wikidata:Q2",
     titlePrimary: "New Anime",
+    titleOriginal: "新作",
+    titleRu: "Новое аниме",
+    titleEn: "New Anime",
     sourceUrl: "https://www.wikidata.org/wiki/Q2",
     metadata: { wikidata_qid: "Q2", license: "CC0", usage_scope: "metadata_only" },
   };
@@ -465,9 +603,9 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
       media_type: "anime",
       part_kind: "main",
       title_primary: "New Anime",
-      title_original: "原作",
-      title_ru: "Существующее аниме",
-      title_en: "Existing Anime",
+      title_original: "新作",
+      title_ru: "Новое аниме",
+      title_en: "New Anime",
       release_status: "unknown",
       metadata_status: "needs_review",
       publication_review_status: "pending_review",
@@ -493,12 +631,36 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
     });
   });
 
-  it("persists a page using exactly the RPC sequence find → create → touch → find observations → create observations", async () => {
+  const existingWorkRow = (candidate: typeof existingCandidate, id: string) => ({
+    id,
+    canonical_key: candidate.canonicalKey,
+    media_type: candidate.mediaType,
+    part_kind: "main",
+    title_primary: candidate.titlePrimary,
+    title_original: candidate.titleOriginal,
+    title_ru: candidate.titleRu,
+    title_en: candidate.titleEn,
+    source_key: "wikidata",
+    source_url: candidate.sourceUrl,
+    metadata: {
+      wikidata_qid: candidate.qid,
+      external_ids: { wikidata: candidate.qid },
+      license: "CC0",
+      usage_scope: "metadata_only",
+    },
+  });
+  const expectedNewWork = (candidate: typeof existingCandidate) => ({
+    ...toWorkRow(candidate),
+    metadata: withNewWorkMetadata(candidate, "wikidata", observedAt),
+  });
+
+  it("persists a page using exactly the RPC sequence find → create → merge → touch → find observations → create observations", async () => {
     const existingObservation = toObservation(existingCandidate, "work-existing", observedAt);
     const newObservation = toObservation(newCandidate, "work-new", observedAt);
     const { call, rpc } = rpcCall((name) => {
-      if (name === "discovery_rpc_works_find") return ok([{ id: "work-existing", canonical_key: "wikidata:Q1" }]);
+      if (name === "discovery_rpc_works_find") return ok([existingWorkRow(existingCandidate, "work-existing")]);
       if (name === "discovery_rpc_works_create") return ok([{ id: "work-new", canonical_key: "wikidata:Q2" }]);
+      if (name === "discovery_rpc_works_merge") return ok(1);
       if (name === "discovery_rpc_works_touch") return ok(1);
       if (name === "discovery_rpc_observations_find") return ok([{ payload_hash: existingObservation.payload_hash }]);
       if (name === "discovery_rpc_observations_create") return ok(1);
@@ -511,10 +673,14 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
       observedAt,
     );
 
-    expect(result).toEqual({ created: 1, updated: 0, duplicates: 1, invalid: 1 });
+    expect(result).toEqual({
+      created: 1, updated: 0, duplicates: 1, invalid: 1,
+      exact: 1, merged: 1, strong: 0, ambiguous: 0, touches: 1,
+    });
     expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
       "discovery_rpc_works_find",
       "discovery_rpc_works_create",
+      "discovery_rpc_works_merge",
       "discovery_rpc_works_touch",
       "discovery_rpc_observations_find",
       "discovery_rpc_observations_create",
@@ -522,17 +688,20 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
     expect(rpc.mock.calls[0][1]).toEqual({ p_canonical_keys: ["wikidata:Q1", "wikidata:Q2"] });
     expect(rpc.mock.calls[1][1]).toEqual({
       p_source_key: "wikidata",
-      p_works: [toWorkRow(newCandidate)],
+      p_works: [expectedNewWork(newCandidate)],
     });
-    expect(rpc.mock.calls[2][1]).toEqual({
+    const mergeArgs = rpc.mock.calls[2][1] as { p_work_id: string; p_patch: Record<string, unknown> };
+    expect(mergeArgs.p_work_id).toBe("work-existing");
+    expect(Object.keys(mergeArgs.p_patch)).toEqual(["metadata"]);
+    expect(rpc.mock.calls[3][1]).toEqual({
       p_work_ids: ["work-existing"],
       p_observed_at: observedAt,
     });
-    expect(rpc.mock.calls[3][1]).toEqual({
+    expect(rpc.mock.calls[4][1]).toEqual({
       p_source_key: "wikidata",
       p_hashes: [existingObservation.payload_hash, newObservation.payload_hash],
     });
-    expect(rpc.mock.calls[4][1]).toEqual({
+    expect(rpc.mock.calls[5][1]).toEqual({
       p_source_key: "wikidata",
       p_observations: [newObservation],
     });
@@ -549,7 +718,10 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
 
     const result = await persistCandidateBatch(call, [newCandidate], observedAt);
 
-    expect(result).toEqual({ created: 1, updated: 0, duplicates: 0, invalid: 0 });
+    expect(result).toEqual({
+      created: 1, updated: 0, duplicates: 0, invalid: 0,
+      exact: 0, merged: 0, strong: 0, ambiguous: 0, touches: 0,
+    });
     expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
       "discovery_rpc_works_find",
       "discovery_rpc_works_create",
@@ -561,7 +733,8 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
   it("counts an existing work with a new payload hash as an update and does not create works", async () => {
     const existingObservation = toObservation(existingCandidate, "work-existing", observedAt);
     const { call, rpc } = rpcCall((name) => {
-      if (name === "discovery_rpc_works_find") return ok([{ id: "work-existing", canonical_key: "wikidata:Q1" }]);
+      if (name === "discovery_rpc_works_find") return ok([existingWorkRow(existingCandidate, "work-existing")]);
+      if (name === "discovery_rpc_works_merge") return ok(1);
       if (name === "discovery_rpc_works_touch") return ok(1);
       if (name === "discovery_rpc_observations_find") return ok([]);
       if (name === "discovery_rpc_observations_create") return ok(1);
@@ -574,14 +747,18 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
       observedAt,
     );
 
-    expect(result).toEqual({ created: 0, updated: 1, duplicates: 0, invalid: 0 });
+    expect(result).toEqual({
+      created: 0, updated: 1, duplicates: 1, invalid: 0,
+      exact: 1, merged: 1, strong: 0, ambiguous: 0, touches: 1,
+    });
     expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
       "discovery_rpc_works_find",
+      "discovery_rpc_works_merge",
       "discovery_rpc_works_touch",
       "discovery_rpc_observations_find",
       "discovery_rpc_observations_create",
     ]);
-    const createdObservation = (rpc.mock.calls[3][1] as { p_observations: Array<{ entity_id: string }> }).p_observations[0];
+    const createdObservation = (rpc.mock.calls[4][1] as { p_observations: Array<{ entity_id: string }> }).p_observations[0];
     expect(createdObservation.entity_id).toBe("work-existing");
     expect(hashOf(existingObservation)).toHaveLength(64);
   });
@@ -589,7 +766,10 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
   it("skips all RPC calls when no candidate has a title", async () => {
     const { call, rpc } = rpcCall(() => fail("must not be called"));
     const result = await persistCandidateBatch(call, [invalidCandidate], observedAt);
-    expect(result).toEqual({ created: 0, updated: 0, duplicates: 0, invalid: 1 });
+    expect(result).toEqual({
+      created: 0, updated: 0, duplicates: 0, invalid: 1,
+      exact: 0, merged: 0, strong: 0, ambiguous: 0, touches: 0,
+    });
     expect(rpc).not.toHaveBeenCalled();
   });
 
@@ -603,16 +783,17 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
     expect(rpc.mock.calls.map((entry) => entry[0])).toEqual(["discovery_rpc_works_find"]);
   });
 
-  it("propagates works_create / works_touch / observations errors with their operation prefixes", async () => {
+  it("propagates works_create / works_merge / works_touch / observations errors with their operation prefixes", async () => {
     const scenario = (failAt: string, message: string, existingKey: string | null = null) => {
       const calls: string[] = [];
       const wrapped = rpcCall((name) => {
         calls.push(name);
         if (name === failAt) return fail(message);
         if (name === "discovery_rpc_works_find") {
-          return ok(existingKey ? [{ id: "work-existing", canonical_key: existingKey }] : []);
+          return ok(existingKey ? [existingWorkRow(existingCandidate, "work-existing")] : []);
         }
         if (name === "discovery_rpc_works_create") return ok([{ id: "work-new", canonical_key: "wikidata:Q2" }]);
+        if (name === "discovery_rpc_works_merge") return ok(1);
         if (name === "discovery_rpc_works_touch") return ok(1);
         if (name === "discovery_rpc_observations_find") return ok([]);
         if (name === "discovery_rpc_observations_create") return ok(1);
@@ -626,11 +807,17 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
       .rejects.toThrow(/Cannot insert discovery candidates: insert denied/);
     expect(createFail.calls).toEqual(["discovery_rpc_works_find", "discovery_rpc_works_create"]);
 
+    const mergeFail = scenario("discovery_rpc_works_merge", "merge denied", "wikidata:Q1");
+    await expect(persistCandidateBatch(mergeFail.call, [existingCandidate], observedAt))
+      .rejects.toThrow(/Cannot merge discovery metadata: merge denied/);
+    expect(mergeFail.calls).toEqual(["discovery_rpc_works_find", "discovery_rpc_works_merge"]);
+
     const touchFail = scenario("discovery_rpc_works_touch", "touch denied", "wikidata:Q1");
     await expect(persistCandidateBatch(touchFail.call, [existingCandidate], observedAt))
       .rejects.toThrow(/Cannot refresh discovery last-seen markers: touch denied/);
     expect(touchFail.calls).toEqual([
       "discovery_rpc_works_find",
+      "discovery_rpc_works_merge",
       "discovery_rpc_works_touch",
     ]);
 
@@ -639,6 +826,7 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
       .rejects.toThrow(/Cannot check discovery observations: obs find denied/);
     expect(obsFindFail.calls).toEqual([
       "discovery_rpc_works_find",
+      "discovery_rpc_works_merge",
       "discovery_rpc_works_touch",
       "discovery_rpc_observations_find",
     ]);
@@ -648,9 +836,295 @@ describe("AniNova Radar — candidate batch persistence through RPC only", () =>
       .rejects.toThrow(/Cannot persist discovery observations: obs create denied/);
     expect(obsCreateFail.calls).toEqual([
       "discovery_rpc_works_find",
+      "discovery_rpc_works_merge",
       "discovery_rpc_works_touch",
       "discovery_rpc_observations_find",
       "discovery_rpc_observations_create",
+    ]);
+  });
+
+  it("resolves cross-source AniList candidates by external ID and merges into the existing work", async () => {
+    const anilistCandidate = {
+      canonicalKey: "anilist:anime:16498",
+      sourceKey: "anilist",
+      mediaType: "anime",
+      titlePrimary: "Shingeki no Kyojin",
+      titleOriginal: "進撃の巨人",
+      titleRu: null,
+      titleEn: "Attack on Titan",
+      descriptionEn: "Several hundred years ago, humans were nearly exterminated by titans.",
+      sourceUrl: "https://anilist.co/anime/16498",
+      metadata: {
+        anilist_id: 16498,
+        mal_id: 5114,
+        format: "TV",
+        external_ids: { anilist_anime: "16498", mal_anime: "5114" },
+      },
+    };
+    const resolvedWork = {
+      id: "work-q3",
+      canonical_key: "wikidata:Q3",
+      media_type: "anime",
+      part_kind: "main",
+      title_primary: "Attack on Titan",
+      title_original: "進撃の巨人",
+      title_ru: null,
+      title_en: "Attack on Titan",
+      source_key: "wikidata",
+      source_url: "https://www.wikidata.org/wiki/Q3",
+      metadata: {
+        wikidata_qid: "Q3",
+        external_ids: { wikidata: "Q3", mal_anime: "5114" },
+        descriptions: { en: "Manga and anime series." },
+      },
+    };
+    const { call, rpc } = rpcCall((name) => {
+      if (name === "discovery_rpc_works_find") return ok([]);
+      if (name === "discovery_rpc_works_resolve") return ok([resolvedWork]);
+      if (name === "discovery_rpc_works_merge") return ok(1);
+      if (name === "discovery_rpc_works_touch") return ok(1);
+      if (name === "discovery_rpc_observations_find") return ok([]);
+      if (name === "discovery_rpc_observations_create") return ok(1);
+      return fail("unexpected " + name);
+    });
+
+    const result = await persistCandidateBatch(call, [anilistCandidate], observedAt, { sourceKey: "anilist" });
+
+    expect(result).toEqual({
+      created: 0, updated: 1, duplicates: 1, invalid: 0,
+      exact: 1, merged: 1, strong: 0, ambiguous: 0, touches: 1,
+    });
+    expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
+      "discovery_rpc_works_find",
+      "discovery_rpc_works_resolve",
+      "discovery_rpc_works_merge",
+      "discovery_rpc_works_touch",
+      "discovery_rpc_observations_find",
+      "discovery_rpc_observations_create",
+    ]);
+    expect(rpc.mock.calls[1][1]).toEqual({ p_identities: [{ type: "mal_anime", value: "5114" }] });
+    const mergeArgs = rpc.mock.calls[2][1] as { p_work_id: string; p_patch: { metadata: Record<string, unknown> } };
+    expect(mergeArgs.p_work_id).toBe("work-q3");
+    const mergedMeta = mergeArgs.p_patch.metadata;
+    expect((mergedMeta.external_ids as Record<string, string>).anilist_anime).toBe("16498");
+    expect(mergedMeta.title_ru ?? null).toBeNull();
+    expect(Array.isArray(mergedMeta.sources)).toBe(true);
+    const created = (rpc.mock.calls[5][1] as { p_source_key: string; p_observations: Array<Record<string, unknown>> });
+    expect(created.p_source_key).toBe("anilist");
+    expect(created.p_observations[0]).toMatchObject({
+      entity_id: "work-q3",
+      source_key: "anilist",
+      source_item_key: "16498",
+    });
+  });
+
+  it("flags an in-batch strong title+year match with dedup_review and never merges the works", async () => {
+    const first = {
+      qid: "Q3",
+      canonicalKey: "wikidata:Q3",
+      sourceKey: "wikidata",
+      mediaType: "anime",
+      titlePrimary: "Attack on Titan",
+      titleOriginal: null,
+      titleRu: null,
+      titleEn: "Attack on Titan",
+      sourceUrl: "https://www.wikidata.org/wiki/Q3",
+      publishedAt: "2013-04-07",
+      metadata: { source: "wikidata", wikidata_qid: "Q3", publication_date: "2013-04-07" },
+    };
+    const second = {
+      ...first,
+      qid: "Q9",
+      canonicalKey: "wikidata:Q9",
+      sourceUrl: "https://www.wikidata.org/wiki/Q9",
+      metadata: { source: "wikidata", wikidata_qid: "Q9", publication_date: "2013-04-07" },
+    };
+    const { call, rpc } = rpcCall((name, args) => {
+      if (name === "discovery_rpc_works_find") return ok([]);
+      if (name === "discovery_rpc_works_create") {
+        return ok((args.p_works as Array<{ canonical_key: string }>).map((row, index) => ({
+          id: "work-new-" + (index + 1),
+          canonical_key: row.canonical_key,
+        })));
+      }
+      if (name === "discovery_rpc_works_merge") return ok(1);
+      if (name === "discovery_rpc_observations_find") return ok([]);
+      if (name === "discovery_rpc_observations_create") return ok(1);
+      return fail("unexpected " + name);
+    });
+
+    const result = await persistCandidateBatch(call, [first, second], observedAt);
+
+    expect(result).toEqual({
+      created: 2, updated: 0, duplicates: 0, invalid: 0,
+      exact: 0, merged: 1, strong: 1, ambiguous: 0, touches: 0,
+    });
+    expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
+      "discovery_rpc_works_find",
+      "discovery_rpc_works_create",
+      "discovery_rpc_works_merge",
+      "discovery_rpc_observations_find",
+      "discovery_rpc_observations_create",
+    ]);
+    const works = (rpc.mock.calls[1][1] as { p_source_key: string; p_works: Array<{ metadata: Record<string, unknown> }> }).p_works;
+    expect(rpc.mock.calls[1][1]).toMatchObject({ p_source_key: "wikidata" });
+    // First work: plain new work. Second work: created separately with a review marker.
+    expect(works[0].metadata.dedup_review).toBeUndefined();
+    expect(works[1].metadata.dedup_review).toMatchObject({
+      decision: "strong",
+      reason: "title_plus_corroboration",
+      matched_work_id: null,
+      matched_canonical_key: "wikidata:Q3",
+      matched_work_in_batch: true,
+      detected_at: observedAt,
+    });
+    // Merge pass only fills matched_work_id of the review marker on the second work.
+    const mergeArgs = rpc.mock.calls[2][1] as { p_work_id: string; p_patch: { metadata: Record<string, unknown> } };
+    expect(mergeArgs.p_work_id).toBe("work-new-2");
+    expect(Object.keys(mergeArgs.p_patch)).toEqual(["metadata"]);
+    expect(mergeArgs.p_patch.metadata.dedup_review).toMatchObject({
+      decision: "strong",
+      matched_work_id: "work-new-1",
+      matched_work_in_batch: true,
+    });
+    const observations = (rpc.mock.calls[4][1] as { p_observations: Array<{ entity_id: string }> }).p_observations;
+    expect(observations.map((entry) => entry.entity_id)).toEqual(["work-new-1", "work-new-2"]);
+  });
+
+  it("creates a separate work with dedup_review for a conflicting identity and never merges it", async () => {
+    const anilistCandidate = {
+      canonicalKey: "anilist:anime:2",
+      sourceKey: "anilist",
+      mediaType: "anime",
+      titlePrimary: "Some Anime",
+      titleOriginal: null,
+      titleRu: null,
+      titleEn: "Some Anime",
+      descriptionEn: null,
+      sourceUrl: "https://anilist.co/anime/2",
+      metadata: {
+        anilist_id: 2,
+        mal_id: 111,
+        external_ids: { anilist_anime: "2", mal_anime: "111" },
+      },
+    };
+    const conflictingWork = {
+      id: "work-q3",
+      canonical_key: "wikidata:Q3",
+      media_type: "anime",
+      part_kind: "main",
+      title_primary: "Another Anime",
+      title_original: null,
+      title_ru: null,
+      title_en: "Another Anime",
+      source_key: "wikidata",
+      source_url: "https://www.wikidata.org/wiki/Q3",
+      metadata: {
+        wikidata_qid: "Q3",
+        external_ids: { wikidata: "Q3", mal_anime: "111", anilist_anime: "999" },
+      },
+    };
+    const { call, rpc } = rpcCall((name) => {
+      if (name === "discovery_rpc_works_find") return ok([]);
+      if (name === "discovery_rpc_works_resolve") return ok([conflictingWork]);
+      if (name === "discovery_rpc_works_create") return ok([{ id: "work-new", canonical_key: "anilist:anime:2" }]);
+      if (name === "discovery_rpc_observations_find") return ok([]);
+      if (name === "discovery_rpc_observations_create") return ok(1);
+      return fail("unexpected " + name);
+    });
+
+    const result = await persistCandidateBatch(call, [anilistCandidate], observedAt, { sourceKey: "anilist" });
+
+    expect(result).toEqual({
+      created: 1, updated: 0, duplicates: 0, invalid: 0,
+      exact: 0, merged: 0, strong: 0, ambiguous: 1, touches: 0,
+    });
+    expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
+      "discovery_rpc_works_find",
+      "discovery_rpc_works_resolve",
+      "discovery_rpc_works_create",
+      "discovery_rpc_observations_find",
+      "discovery_rpc_observations_create",
+    ]);
+    const works = (rpc.mock.calls[2][1] as { p_works: Array<{ metadata: Record<string, unknown> }> }).p_works;
+    expect(works[0].metadata.dedup_review).toMatchObject({
+      decision: "ambiguous",
+      reason: "conflicting_identity",
+      matched_work_id: "work-q3",
+      matched_work_in_batch: false,
+    });
+  });
+
+  it("merges an in-batch exact duplicate into the work created earlier in the same batch", async () => {
+    const base = {
+      sourceKey: "wikidata",
+      mediaType: "anime",
+      titlePrimary: "Same Show",
+      titleOriginal: "同じ",
+      titleRu: "Тот же сериал",
+      titleEn: "Same Show",
+      descriptionRu: null,
+      descriptionEn: null,
+      publishedAt: null,
+    };
+    const first = {
+      ...base,
+      qid: "Q775",
+      canonicalKey: "wikidata:Q775",
+      sourceUrl: "https://www.wikidata.org/wiki/Q775",
+      metadata: { wikidata_qid: "Q775", external_ids: { wikidata: "Q775", mal_anime: "777" } },
+    };
+    const second = {
+      ...base,
+      qid: "Q776",
+      canonicalKey: "wikidata:Q776",
+      sourceUrl: "https://www.wikidata.org/wiki/Q776",
+      metadata: { wikidata_qid: "Q776", external_ids: { wikidata: "Q776", mal_anime: "777" } },
+    };
+    const { call, rpc } = rpcCall((name, args) => {
+      if (name === "discovery_rpc_works_find") return ok([]);
+      if (name === "discovery_rpc_works_resolve") return ok([]);
+      if (name === "discovery_rpc_works_create") {
+        return ok((args.p_works as Array<{ canonical_key: string }>).map((row, index) => ({
+          id: "work-new-" + (index + 1),
+          canonical_key: row.canonical_key,
+        })));
+      }
+      if (name === "discovery_rpc_works_merge") return ok(1);
+      if (name === "discovery_rpc_observations_find") return ok([]);
+      if (name === "discovery_rpc_observations_create") return ok(1);
+      return fail("unexpected " + name);
+    });
+
+    const result = await persistCandidateBatch(call, [first, second], observedAt);
+
+    expect(result).toEqual({
+      created: 1, updated: 0, duplicates: 1, invalid: 0,
+      exact: 1, merged: 1, strong: 0, ambiguous: 0, touches: 0,
+    });
+    expect(rpc.mock.calls.map((entry) => entry[0])).toEqual([
+      "discovery_rpc_works_find",
+      "discovery_rpc_works_resolve",
+      "discovery_rpc_works_create",
+      "discovery_rpc_works_merge",
+      "discovery_rpc_observations_find",
+      "discovery_rpc_observations_create",
+    ]);
+    expect(rpc.mock.calls[1][1]).toEqual({ p_identities: [{ type: "mal_anime", value: "777" }] });
+    const createdWorks = (rpc.mock.calls[2][1] as { p_works: Array<{ canonical_key: string }> }).p_works;
+    expect(createdWorks.map((row) => row.canonical_key)).toEqual(["wikidata:Q775"]);
+    const mergeArgs = rpc.mock.calls[3][1] as { p_work_id: string; p_patch: { metadata: Record<string, unknown> } };
+    expect(mergeArgs.p_work_id).toBe("work-new-1");
+    // The existing Wikidata QID is kept; the second QID is recorded as a conflict, not silently chosen.
+    expect((mergeArgs.p_patch.metadata.external_ids as Record<string, string>).wikidata).toBe("Q775");
+    const conflicts = mergeArgs.p_patch.metadata.conflicts as Array<Record<string, unknown>>;
+    expect(conflicts).toContainEqual({ field: "external_ids.wikidata", kept: "Q775", seen: "Q776", source: "wikidata" });
+    const mergedSources = mergeArgs.p_patch.metadata.sources as Array<{ source: string; external_id: string }>;
+    expect(mergedSources.some((entry) => entry.source === "wikidata" && entry.external_id === "Q776")).toBe(true);
+    const observations = (rpc.mock.calls[5][1] as { p_observations: Array<{ entity_id: string; source_key: string; source_item_key: string }> }).p_observations;
+    expect(observations.map((entry) => [entry.entity_id, entry.source_key, entry.source_item_key])).toEqual([
+      ["work-new-1", "wikidata", "Q775"],
+      ["work-new-1", "wikidata", "Q776"],
     ]);
   });
 });

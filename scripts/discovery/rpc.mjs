@@ -1,11 +1,12 @@
 // AniNova Discovery — RPC access layer (architecture B, Phase 1E).
 //
 // Schema `discovery` is NOT exposed through the PostgREST Data API (PGRST106).
-// Every read/write of discovery.* goes through the public.discovery_rpc_*
-// SECURITY DEFINER functions (SQL candidate:
-// supabase/candidates/discovery_rpc_phase1e_candidate.sql, applied by the owner
-// only). Direct PostgREST table access — supabase.schema("discovery").from(...)
-// or /rest/v1/<table> with Accept-Profile: discovery — is not used anywhere.
+// Every read/write of discovery.* goes through the 12 public.discovery_rpc_*
+// SECURITY DEFINER functions (authoritative forward migration:
+// supabase/migrations/20261230010000_discovery_rpc_architecture_b.sql, applied by
+// the owner only). Direct PostgREST table access —
+// supabase.schema("discovery").from(...) or /rest/v1/<table> with
+// Accept-Profile: discovery — is not used anywhere.
 
 export const DISCOVERY_RPC = Object.freeze({
   sourceGet: "discovery_rpc_source_get",
@@ -16,6 +17,8 @@ export const DISCOVERY_RPC = Object.freeze({
   worksFind: "discovery_rpc_works_find",
   worksCreate: "discovery_rpc_works_create",
   worksTouch: "discovery_rpc_works_touch",
+  worksResolve: "discovery_rpc_works_resolve",
+  worksMerge: "discovery_rpc_works_merge",
   observationsFind: "discovery_rpc_observations_find",
   observationsCreate: "discovery_rpc_observations_create",
 });
@@ -174,13 +177,52 @@ export async function updateRun(call, runId, values) {
   }
 }
 
-// discovery_rpc_works_find(p_canonical_keys) -> rows { id, canonical_key }
+// discovery_rpc_works_find(p_canonical_keys) -> rows { id, canonical_key, media_type,
+//   title_primary, title_original, title_ru, title_en, source_key, source_url, metadata }
+// Returns the full work row needed for cross-source merge decisions (W4).
 export async function findWorks(call, canonicalKeys) {
   return rowsOf(await call(
     DISCOVERY_RPC.worksFind,
     { p_canonical_keys: canonicalKeys },
     "Cannot check discovery duplicates",
   ));
+}
+
+// discovery_rpc_works_resolve(p_identities) -> rows, same shape as works_find.
+// identities: [{ type: "anilist_anime|anilist_manga|mal_anime|mal_manga|wikidata", value }].
+// Looks up existing works by verified source-scoped external IDs in
+// metadata.external_ids (1..400 identities per call, up to 200 rows).
+export async function resolveWorks(call, identities) {
+  const list = Array.isArray(identities) ? identities : [];
+  if (!list.length) return [];
+  return rowsOf(await call(
+    DISCOVERY_RPC.worksResolve,
+    { p_identities: list },
+    "Cannot resolve discovery works by external IDs",
+  ));
+}
+
+// discovery_rpc_works_merge(p_work_id, p_patch) -> integer row count.
+// Applies an idempotent merge patch (title_primary/title_original/title_ru/title_en/
+// metadata) built by mergeCandidateWithWork/buildMergePatch. Only titles, metadata
+// and last_seen_at/updated_at change; review/rights statuses are never touched.
+// A missing target (0 rows) or any non-1 row count fails closed.
+export async function mergeWorks(call, workId, patch) {
+  if (typeof workId !== "string" || !workId) {
+    throw new Error("Cannot merge discovery metadata: missing work id");
+  }
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    throw new Error("Cannot merge discovery metadata: patch must be an object");
+  }
+  const count = requireRowCount(await call(
+    DISCOVERY_RPC.worksMerge,
+    { p_work_id: workId, p_patch: patch },
+    "Cannot merge discovery metadata",
+  ), "Cannot merge discovery metadata");
+  if (count !== 1) {
+    throw new Error("Cannot merge discovery metadata: expected exactly 1 updated row, got " + count);
+  }
+  return count;
 }
 
 // discovery_rpc_works_create(p_source_key, p_works) -> rows { id, canonical_key }

@@ -70,6 +70,11 @@
 --     <= 200 ключей/хешей/ids).
 --
 -- Откат: см. блок "ROLLBACK" в конце файла (DROP FUNCTION ...).
+-- W4 (AniNova 3.0, 2026-12-31): historical Phase 1E.1 candidate. The authoritative
+--   forward SQL is supabase/migrations/20261230010000_discovery_rpc_architecture_b.sql;
+--   this file mirrors that migration's transaction body (begin; ... commit;) and now
+--   includes discovery_rpc_works_resolve, discovery_rpc_works_merge, the extended
+--   works_find result columns and the W4 works_create/observations_create vocabularies.
 -- =============================================================================
 
 begin;
@@ -457,10 +462,20 @@ grant execute on function public.discovery_rpc_run_update(uuid, text, integer, i
 -- 6. discovery.works_find — поиск существующих works по canonical_key
 -- -----------------------------------------------------------------------------
 
+drop function if exists public.discovery_rpc_works_find(text[]);
+
 create or replace function public.discovery_rpc_works_find(p_canonical_keys text[])
 returns table (
   id uuid,
-  canonical_key text
+  canonical_key text,
+  media_type text,
+  title_primary text,
+  title_original text,
+  title_ru text,
+  title_en text,
+  source_key text,
+  source_url text,
+  metadata jsonb
 )
 language plpgsql
 stable
@@ -487,14 +502,15 @@ begin
   end if;
 
   return query
-    select w.id, w.canonical_key
+    select w.id, w.canonical_key, w.media_type, w.title_primary, w.title_original,
+           w.title_ru, w.title_en, w.source_key, w.source_url, w.metadata
       from discovery.works as w
      where w.canonical_key = any(p_canonical_keys);
 end;
 $fn$;
 
 comment on function public.discovery_rpc_works_find(text[]) is
-  'Discovery RPC (Phase 1D candidate): look up discovery.works id/canonical_key by canonical_key list (1..200 keys).';
+  'Discovery RPC (Phase 1D candidate, extended in W4): look up discovery.works rows by canonical_key list (1..200 keys); returns id, canonical_key and the columns needed for cross-source merge decisions.';
 
 revoke all on function public.discovery_rpc_works_find(text[]) from public, anon, authenticated;
 grant execute on function public.discovery_rpc_works_find(text[]) to service_role;
@@ -529,6 +545,8 @@ declare
   v_new_key text;
   v_canonical_key text;
   v_media_type text;
+  v_part_kind text := 'main';
+  v_release_status text := 'unknown';
   v_title_primary text;
   v_title_original text;
   v_title_ru text;
@@ -591,12 +609,22 @@ begin
       raise exception 'discovery_rpc_works_create: item % has invalid media_type', v_idx using errcode = '22023';
     end if;
 
-    -- part_kind: radar.mjs всегда пишет 'main'
+    -- part_kind: W4 allows the full discovery.works part_kind vocabulary (default 'main'),
+    -- so anime films/OVA/ONA/specials keep their format instead of all becoming 'main'.
     if (v_item ? 'part_kind') and pg_catalog.jsonb_typeof(v_item -> 'part_kind') is distinct from 'null' then
-      if pg_catalog.jsonb_typeof(v_item -> 'part_kind') is distinct from 'string'
-         or (v_item ->> 'part_kind') is distinct from 'main' then
-        raise exception 'discovery_rpc_works_create: item % part_kind must be ''main''', v_idx using errcode = '22023';
+      if pg_catalog.jsonb_typeof(v_item -> 'part_kind') is distinct from 'string' then
+        raise exception 'discovery_rpc_works_create: item % part_kind must be a string', v_idx using errcode = '22023';
       end if;
+      v_part_kind := v_item ->> 'part_kind';
+      if v_part_kind not in (
+        'main', 'season', 'film', 'ova', 'ona', 'special', 'sequel', 'prequel', 'spin_off',
+        'side_story', 'manga_series', 'manhwa_series', 'manhua_series', 'webtoon_series',
+        'novel_series', 'light_novel_series', 'volume', 'other'
+      ) then
+        raise exception 'discovery_rpc_works_create: item % has invalid part_kind', v_idx using errcode = '22023';
+      end if;
+    else
+      v_part_kind := 'main';
     end if;
 
     -- title_primary: обязательный, btrim 1..500 и общая длина <= 500
@@ -647,12 +675,17 @@ begin
       v_title_en := null;
     end if;
 
-    -- release_status: radar.mjs всегда пишет 'unknown'
+    -- release_status: W4 allows the full discovery.works release_status vocabulary (default 'unknown').
     if (v_item ? 'release_status') and pg_catalog.jsonb_typeof(v_item -> 'release_status') is distinct from 'null' then
-      if pg_catalog.jsonb_typeof(v_item -> 'release_status') is distinct from 'string'
-         or (v_item ->> 'release_status') is distinct from 'unknown' then
-        raise exception 'discovery_rpc_works_create: item % release_status must be ''unknown''', v_idx using errcode = '22023';
+      if pg_catalog.jsonb_typeof(v_item -> 'release_status') is distinct from 'string' then
+        raise exception 'discovery_rpc_works_create: item % release_status must be a string', v_idx using errcode = '22023';
       end if;
+      v_release_status := v_item ->> 'release_status';
+      if v_release_status not in ('announced', 'releasing', 'completed', 'hiatus', 'cancelled', 'unknown') then
+        raise exception 'discovery_rpc_works_create: item % has invalid release_status', v_idx using errcode = '22023';
+      end if;
+    else
+      v_release_status := 'unknown';
     end if;
 
     -- metadata_status: radar.mjs пишет 'needs_review'; разрешаем только безопасное подмножество
@@ -724,8 +757,8 @@ begin
       release_status, metadata_status, publication_review_status, source_key, source_url,
       confidence, metadata
     ) values (
-      v_canonical_key, v_media_type, 'main', v_title_primary, v_title_original, v_title_ru, v_title_en,
-      'unknown', 'needs_review', 'pending_review', p_source_key, v_source_url,
+      v_canonical_key, v_media_type, v_part_kind, v_title_primary, v_title_original, v_title_ru, v_title_en,
+      v_release_status, 'needs_review', 'pending_review', p_source_key, v_source_url,
       v_confidence, v_metadata
     )
     returning w.id, w.canonical_key into v_new_id, v_new_key;
@@ -797,6 +830,147 @@ comment on function public.discovery_rpc_works_touch(uuid[], timestamp with time
 
 revoke all on function public.discovery_rpc_works_touch(uuid[], timestamp with time zone) from public, anon, authenticated;
 grant execute on function public.discovery_rpc_works_touch(uuid[], timestamp with time zone) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- 8b. discovery.works_resolve — поиск существующих works по внешним ID
+--     (metadata.external_ids), подтверждённым источниками. Используется
+--     cross-source dedup ДО staging upsert. Возвращает те же колонки, что и
+--     works_find, максимум 200 строк.
+-- -----------------------------------------------------------------------------
+
+create or replace function public.discovery_rpc_works_resolve(p_identities jsonb)
+returns table (
+  id uuid,
+  canonical_key text,
+  media_type text,
+  title_primary text,
+  title_original text,
+  title_ru text,
+  title_en text,
+  source_key text,
+  source_url text,
+  metadata jsonb
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $fn$
+declare
+  v_count integer;
+begin
+  perform public.discovery_rpc_assert_caller();
+  if p_identities is null or pg_catalog.jsonb_typeof(p_identities) <> 'array' then
+    raise exception 'discovery_rpc_works_resolve: p_identities must be a JSON array' using errcode = '22023';
+  end if;
+  v_count := pg_catalog.jsonb_array_length(p_identities);
+  if v_count < 1 or v_count > 400 then
+    raise exception 'discovery_rpc_works_resolve: identity count must be 1..400 (got %)', v_count using errcode = '22023';
+  end if;
+  if exists (
+    select 1
+      from pg_catalog.jsonb_array_elements(p_identities) as e(item)
+     where pg_catalog.jsonb_typeof(e.item) <> 'object'
+        or coalesce(e.item ->> 'type', '') !~ '^[a-z][a-z0-9_]{1,31}$'
+        or coalesce(e.item ->> 'value', '') !~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$'
+  ) then
+    raise exception 'discovery_rpc_works_resolve: every identity must be {"type","value"} with a valid type and value' using errcode = '22023';
+  end if;
+
+  return query
+    select distinct on (w.id)
+           w.id, w.canonical_key, w.media_type, w.title_primary, w.title_original,
+           w.title_ru, w.title_en, w.source_key, w.source_url, w.metadata
+      from discovery.works as w
+     where exists (
+       select 1
+         from pg_catalog.jsonb_array_elements(p_identities) as e(item)
+        where (w.metadata -> 'external_ids' ->> (e.item ->> 'type')) = (e.item ->> 'value')
+     )
+     order by w.id
+     limit 200;
+end;
+$fn$;
+
+comment on function public.discovery_rpc_works_resolve(jsonb) is
+  'Discovery RPC (W4): resolve existing discovery.works rows by verified source-scoped external IDs in metadata.external_ids (1..400 identities, up to 200 rows).';
+
+revoke all on function public.discovery_rpc_works_resolve(jsonb) from public, anon, authenticated;
+grant execute on function public.discovery_rpc_works_resolve(jsonb) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- 8c. discovery.works_merge — идемпотентное применение merged-патча
+--     (mergeCandidateWithWork) к существующему work. Меняет только titles,
+--     metadata и метки last_seen_at/updated_at. Никакие source/rights/review
+--     статусы не меняются.
+-- -----------------------------------------------------------------------------
+
+create or replace function public.discovery_rpc_works_merge(p_work_id uuid, p_patch jsonb)
+returns integer
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $fn$
+declare
+  v_rows integer;
+  v_title_primary text;
+  v_meta jsonb;
+begin
+  perform public.discovery_rpc_assert_caller();
+  if p_work_id is null then
+    raise exception 'discovery_rpc_works_merge: p_work_id is required' using errcode = '22023';
+  end if;
+  if p_patch is null or pg_catalog.jsonb_typeof(p_patch) <> 'object' then
+    raise exception 'discovery_rpc_works_merge: p_patch must be a JSON object' using errcode = '22023';
+  end if;
+  if exists (
+    select 1
+      from pg_catalog.jsonb_object_keys(p_patch) as k(key)
+     where k.key not in ('title_primary', 'title_original', 'title_ru', 'title_en', 'metadata')
+  ) then
+    raise exception 'discovery_rpc_works_merge: unsupported patch field' using errcode = '22023';
+  end if;
+  if p_patch ? 'metadata' then
+    v_meta := p_patch -> 'metadata';
+    if pg_catalog.jsonb_typeof(v_meta) <> 'object' or pg_catalog.pg_column_size(v_meta) > 65536 then
+      raise exception 'discovery_rpc_works_merge: metadata must be a JSON object up to 64 KiB' using errcode = '22023';
+    end if;
+  end if;
+  if p_patch ? 'title_primary' then
+    v_title_primary := p_patch ->> 'title_primary';
+    if v_title_primary is null
+       or pg_catalog.char_length(pg_catalog.btrim(v_title_primary)) < 1
+       or pg_catalog.char_length(pg_catalog.btrim(v_title_primary)) > 500 then
+      raise exception 'discovery_rpc_works_merge: title_primary must be 1..500 characters' using errcode = '22023';
+    end if;
+  end if;
+  if (p_patch ? 'title_ru' and pg_catalog.char_length(coalesce(p_patch ->> 'title_ru', '')) > 500)
+     or (p_patch ? 'title_en' and pg_catalog.char_length(coalesce(p_patch ->> 'title_en', '')) > 500)
+     or (p_patch ? 'title_original' and pg_catalog.char_length(coalesce(p_patch ->> 'title_original', '')) > 500) then
+    raise exception 'discovery_rpc_works_merge: title fields must be at most 500 characters' using errcode = '22023';
+  end if;
+
+  update discovery.works as w
+     set title_primary = coalesce(v_title_primary, w.title_primary),
+         title_original = case when p_patch ? 'title_original' then nullif(p_patch ->> 'title_original', '') else w.title_original end,
+         title_ru = case when p_patch ? 'title_ru' then nullif(p_patch ->> 'title_ru', '') else w.title_ru end,
+         title_en = case when p_patch ? 'title_en' then nullif(p_patch ->> 'title_en', '') else w.title_en end,
+         metadata = case when v_meta is not null then v_meta else w.metadata end,
+         last_seen_at = pg_catalog.now(),
+         updated_at = pg_catalog.now()
+   where w.id = p_work_id;
+
+  get diagnostics v_rows = row_count;
+  return v_rows;
+end;
+$fn$;
+
+comment on function public.discovery_rpc_works_merge(uuid, jsonb) is
+  'Discovery RPC (W4): apply an idempotent merged metadata/title patch (mergeCandidateWithWork) to one existing discovery.works row; returns updated row count (0 or 1).';
+
+revoke all on function public.discovery_rpc_works_merge(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.discovery_rpc_works_merge(uuid, jsonb) to service_role;
 
 -- -----------------------------------------------------------------------------
 -- 9. discovery.observations_find — поиск уже записанных payload_hash
@@ -942,13 +1116,22 @@ begin
       raise exception 'discovery_rpc_observations_create: item % source_key must equal p_source_key', v_idx using errcode = '22023';
     end if;
 
-    -- source_item_key: идентификатор элемента источника (QID вида Q123)
+    -- source_item_key: Wikidata keeps the strict QID form; other approved sources
+    -- (e.g. AniList numeric media IDs) use a bounded source-scoped identifier.
     if pg_catalog.jsonb_typeof(v_item -> 'source_item_key') is distinct from 'string' then
       raise exception 'discovery_rpc_observations_create: item % source_item_key must be a string', v_idx using errcode = '22023';
     end if;
     v_source_item_key := v_item ->> 'source_item_key';
-    if v_source_item_key !~ '^Q[1-9][0-9]{0,19}$' then
-      raise exception 'discovery_rpc_observations_create: item % has invalid source_item_key', v_idx using errcode = '22023';
+    if p_source_key = 'wikidata' then
+      if v_source_item_key !~ '^Q[1-9][0-9]{0,19}$' then
+        raise exception 'discovery_rpc_observations_create: item % has invalid source_item_key', v_idx using errcode = '22023';
+      end if;
+    else
+      if pg_catalog.char_length(v_source_item_key) < 1
+         or pg_catalog.char_length(v_source_item_key) > 200
+         or v_source_item_key !~ '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' then
+        raise exception 'discovery_rpc_observations_create: item % has invalid source_item_key', v_idx using errcode = '22023';
+      end if;
     end if;
 
     -- source_url: необязательный http(s) URL <= 2048

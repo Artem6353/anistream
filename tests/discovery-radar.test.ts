@@ -34,6 +34,20 @@ describe("AniNova Radar Wikidata adapter", () => {
     expect(() => buildWikidataQuery({ group: "comics", afterQid: "../Q1", limit: 50 })).toThrow();
   });
 
+  it("builds WDQS-friendly queries: SAMPLE aggregate, direct P31, no heavy property paths", () => {
+    // Live WDQS findings (2026-12-31): MIN(?sitelink*) triggers HTTP 500
+    // StackOverflowError and wdt:P31/wdt:P279* drops the socket; the query must
+    // stay on SAMPLE(?sitelink*) and a direct wdt:P31 ?class check.
+    for (const group of ["anime", "comics", "novels"]) {
+      const query = buildWikidataQuery({ group, limit: 50 });
+      expect(query).toContain("SAMPLE(?sitelink");
+      expect(query).not.toContain("MIN(?sitelink");
+      expect(query).toContain("?item wdt:P31 ?class");
+      expect(query).not.toContain("P279*");
+      expect(query).not.toContain("wdt:P279");
+    }
+  });
+
   it("accepts only QIDs and Wikidata item URLs", () => {
     expect(parseQid("Q123")).toBe("Q123");
     expect(parseQid("http://www.wikidata.org/entity/Q123")).toBe("Q123");
