@@ -241,3 +241,47 @@ Renames: нет (все 4 версии — новые файлы с фиксир
 ---
 
 Приложение: артефакты верификации — D:\AniNova-Backups\aninova-staging\_integ-2026-12-27\ (apply\, post-audit\, live\, restore-work\), логи гейтов — C:\Users\artem\AppData\Local\Temp\opencode\int-*.txt/json. Секреты (CLI-токен, anon/service_role ключи, пароль архива) в отчёт и файлы не записывались.
+
+---
+
+## Обновление 2026-12-31 (W0 интеграция, W1/W2, W4)
+
+Integration: `integration/aninova-full-stack-2026-12` @ `e0b9f4b221e5e73e7f44c494a0fad01b5bb1c8a1` (pushed, clean). `main` не изменялся.
+
+### CI на точном final SHA e0b9f4b (2026-12-31)
+- CI (build) — run 52884706832: **success** (job 163721811986).
+- E2E (Playwright) — run 52884706801: **success** (job 163721812127).
+- RLS contracts — run 52884706802: **success**: comics-views-audit 163721811556 (5 files / 97 tests passed), comics-pipeline-pglite 163721811893 (14 files / 392 tests passed), comics-e2e 163721811931 (success), local-contracts 163721811956 (install CLI 3.6.0, tests/rls-contracts.test.ts 6/6 passed, comics-pipeline local-supabase 7/7 passed, supabase stop OK), prod-oracle skipped by design.
+
+### Что вошло в integration (SHA chain)
+- 5362c63 — W2.C: восстановлены 12 ledger-only миграций из истории (12/12 FULL MATCH).
+- 136680d — merge PR #98 (Comics Pipeline M1; W1 guard 11ffc5c).
+- 989291d — merge PR #97 (Vercel ISR/resource optimization).
+- 91c61a7 — перенос уникальных Discovery-изменений из PR #82/#79.
+- 5746184 — W4: RPC Architecture B (12 RPC + 2 helper; works_resolve/works_merge), dedup decisions, AniList phase; +4374/−459.
+- eb8170d — исправлен устаревший тест tests/rls-contracts.test.ts (profile_history: anon DENIED по 20261209 revoke; ранее ожидалось 200).
+- 5e621ae — forward-sync миграция 20261231010000_discovery_rpc_architecture_b_w4_sync.sql (новый номер, т.к. на staging 20261230010000 записана старая редакция).
+- e109e53 — docs/comics/PIPELINE_M1_OPS.md: фактические staging-факты и owner actions (раздел 8).
+- e0b9f4b — CI: supabase/setup-cli закреплён на 3.6.0 (version: latest падал на GitHub API rate limit).
+
+### Локальные проверки на e0b9f4b / 5e621ae
+- PGlite W4 набор (5 файлов: discovery-rpc-sql/rpc/dedup/radar/migration-order) — 208 passed / 0 failed / 0 skipped.
+- npm run typecheck — 0; npm run lint — 0 errors; npm run build — 0; npm run comics:views:audit — OK.
+- tests/episode-automation-workflows.test.ts + tests/comics-public-view-migration-guard.test.ts — 22 passed.
+- Full vitest до финальных правок: 103 files / 1491 passed / 3 flaky timeout (episode-released, seo-jsonld), изолированный перезапуск 17/17 passed.
+
+### Staging (read-only, 2026-12-31T02:01–02:16Z; ref lbuqkcwlvqfyfzwgokdu)
+- Ledger 45 (в backup 2026-12-30T0646Z было 53 — расхождение не объяснено; 4 discovery-миграции появились 2026-12-30T23:24–23:48Z без логов/свежего backup).
+- 20261230010000 записана в старой редакции (48 stmts, без works_resolve/works_merge) — требуется применение forward-sync 20261231010000 после fresh backup/PITR.
+- Comics M1 фактически применена: 6 таблиц public.comic_pipeline_* (RLS, 0 строк), 16 public RPC (authenticated), comics_internal (20 функций, USAGE только у service_role), bucket comic-pages private (20 MiB, mime-фильтр, 0 объектов), policy comic_pages_insert_operator. comics_internal НЕ экспонирована (406 PGRST106) — owner action §2.2.
+- Synthetic users @example.test: 0; actors: 0. W3 live lifecycle НЕ выполнялся.
+- cli_login_postgres удалён; cli_login_roles=0 подтверждено.
+
+### Открытые owner actions
+1. Fresh backup staging + restore rehearsal или подтверждённый PITR (§2.1) — до любых staging-write (W3.B, W4.H apply 20261231010000).
+2. comics_internal в Exposed schemas (или одобренная альтернатива) — W3.
+3. Подтвердить bucket comic-pages (уже private) и создать 3 synthetic Auth users (@example.test) с ролями operator/rights_reviewer/publisher — W3.
+4. Ручной Approve and run PR #76; решение по PR #99; merge integration PR в main и production deploy — только владелец.
+5. Объяснить происхождение staging-изменений 2026-12-30T23:24–23:48Z и расхождение ledger 53→45.
+
+Полные evidence: `_local-work/w4-evidence.md`, `_local-work/w3-evidence.md`, `_local-work/PR_INVENTORY.md`, `_local-work/*.log`.
