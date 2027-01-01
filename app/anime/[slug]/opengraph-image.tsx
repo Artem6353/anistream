@@ -2,6 +2,7 @@ import { ImageResponse } from 'next/og';
 import { getTitle } from '@/lib/catalog';
 import { artUri } from '@/lib/art';
 import { TYPE_LABELS } from '@/lib/labels';
+import { formatYear } from '@/lib/text';
 
 /* OG-картинка тайтла не меняется чаще раза в сутки; кэшируем её на edge,
    чтобы генерация не тратила ISR Writes на каждый показ в соцсетях. */
@@ -61,7 +62,7 @@ export default async function TitleOpenGraphImage({ params }: { params: Promise<
                 {TYPE_LABELS[title.type]}
               </div>
               <div style={{ display: 'flex', color: '#fbbf24', fontSize: 22, fontWeight: 800 }}>{title.score.toFixed(1)} / 10</div>
-              <div style={{ display: 'flex', color: '#9aa7bd', fontSize: 22 }}>{title.year}</div>
+              <div style={{ display: 'flex', color: '#9aa7bd', fontSize: 22 }}>{formatYear(title.year)}</div>
             </div>
             <div style={{ display: 'flex', fontSize: 46, fontWeight: 800, letterSpacing: '-0.03em', color: '#eef2f8', lineHeight: 1.1 }}>{title.ru}</div>
             <div style={{ display: 'flex', fontSize: 22, color: '#cdd6e4', lineHeight: 1.4 }}>{title.description.length > 140 ? title.description.slice(0, 140) + '…' : title.description}</div>

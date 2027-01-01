@@ -4,6 +4,7 @@ import type { CardTitle } from '@/lib/types';
 import { TYPE_LABELS, genreLabel } from '@/lib/labels';
 import { episodesWord } from '@/lib/format';
 import { cardEpisodeInfo } from '@/lib/episodes';
+import { formatYear } from '@/lib/text';
 import { PosterArt } from './PosterArt';
 import { BookmarkButton } from './BookmarkButton';
 import { IconPlay, IconStar } from '@/components/ui/icons';
@@ -68,7 +69,7 @@ export function PosterCard({
           </span>
         ) : null}
         <span className="card__foot">
-          <span>{title.year}</span>
+          {formatYear(title.year) ? <span>{formatYear(title.year)}</span> : null}
           {/* ТЗ 1.2: «1134+ серий» для онгоинга без итога, ничего — для анонса с заглушкой */}
           {card.count !== null && card.count > 1 ? (
             <span>

@@ -5,7 +5,7 @@ import { TYPE_LABELS } from '@/lib/labels';
 import { PosterArt } from '@/components/anime/PosterArt';
 import { JsonLd, breadcrumbsLd, itemListLd } from '@/components/system/JsonLd';
 import { getProvidersConfig } from '@/lib/config/providers.config';
-import { clampToSentence } from '@/lib/text';
+import { clampToSentence, formatYear } from '@/lib/text';
 
 /* P0 (2026-12): 3600 → 21600 (6 ч). Страница — срез каталога (до ~1,7 МБ HTML+RSC
    у /top), обновление каталога приходит с деплоем; см. lib/cache-policy.ts. */
@@ -49,7 +49,7 @@ export default function TopPage() {
                   <span className="row__score">★ {t.score.toFixed(1)}</span>
                   <span>{t.favourites.toLocaleString('ru-RU')} в избранном</span>
                   <span>{TYPE_LABELS[t.type]}</span>
-                  <span>{t.year}</span>
+                  {formatYear(t.year) ? <span>{formatYear(t.year)}</span> : null}
                 </p>
                 {/* ТЗ 1.4: было .slice(0, 180) + «…» — обрыв посреди слова. */}
                 {t.description ? <p className="row__desc">{clampToSentence(t.description, 180)}</p> : null}

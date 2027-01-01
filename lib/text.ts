@@ -55,6 +55,14 @@ export function titleWithYear(name: string, year?: number | null): string {
   return n.includes(`(${year})`) ? n : `${n} (${year})`;
 }
 
+/** Год выхода для интерфейса: 0/отрицательный/NaN/null — «год неизвестен» (пустая строка),
+ *  а не «0». В каталоге 0 — служебное значение для отсутствующего года. */
+export function formatYear(year?: number | string | null): string {
+  const n = typeof year === 'string' ? Number(year) : year;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '';
+  return String(Math.trunc(n));
+}
+
 /**
  * meta description страницы тайтла: 150–160 символов, граница предложения.
  * Формат из ТЗ: «{Название} ({год}) — {жанры}. {описание}. {хвост}»

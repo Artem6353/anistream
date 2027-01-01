@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useDebouncedValue } from '@/lib/hooks';
+import { formatYear } from '@/lib/text';
 import { PosterArt } from '@/components/anime/PosterArt';
 import { IconCalendar, IconGrid, IconSearch, IconSparkles } from '@/components/ui/icons';
 
@@ -58,7 +59,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           items: (j?.items ?? []).map((t: { slug: string; ru: string; year: number; score: number; poster: string }) => ({
             id: t.slug,
             label: t.ru,
-            hint: `${t.year} · ${t.score.toFixed(1)}`,
+            hint: [formatYear(t.year), t.score.toFixed(1)].filter(Boolean).join(' · '),
             href: `/anime/${t.slug}`,
             poster: t.poster,
             seed: t.slug,

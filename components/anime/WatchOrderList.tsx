@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { formatYear } from '@/lib/text';
 
 export interface WatchOrderItem {
   slug: string;
@@ -30,7 +31,8 @@ export function WatchOrderList({ items }: { items: WatchOrderItem[] }) {
           <span className="watchorder__body">
             <Link href={`/anime/${t.slug}`}>{t.ru}</Link>
             <span className="watchorder__meta">
-              {t.typeLabel} · {t.year}
+              {t.typeLabel}
+              {formatYear(t.year) ? ` · ${formatYear(t.year)}` : ''}
               {t.relLabel ? ` · ${t.relLabel}` : ''}
             </span>
           </span>

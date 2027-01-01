@@ -4,7 +4,7 @@ import { TYPE_LABELS, genreLabel } from '@/lib/labels';
 import { PosterArt } from './PosterArt';
 import { BookmarkButton } from './BookmarkButton';
 import { episodeCountLabel } from '@/lib/episodes';
-import { clampToSentence } from '@/lib/text';
+import { clampToSentence, formatYear } from '@/lib/text';
 
 /** Строка-карточка списка каталога (вид «списком», как на AnimeGO). */
 export function PosterRow({ title }: { title: Title }) {
@@ -20,7 +20,7 @@ export function PosterRow({ title }: { title: Title }) {
         <p className="row__orig">{title.romaji}</p>
         <p className="row__meta">
           <span>{TYPE_LABELS[title.type]}</span>
-          <span>{title.year}</span>
+          {formatYear(title.year) ? <span>{formatYear(title.year)}</span> : null}
           {title.score > 0 ? <span className="row__score">★ {title.score.toFixed(1)}</span> : null}
           <span>{episodeCountLabel(title) ?? 'серии не объявлены'}</span>
           <span className="row__genres">
