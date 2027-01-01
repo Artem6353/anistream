@@ -2,19 +2,13 @@ import type { Title } from '@/lib/types';
 import { formatClock } from '@/lib/format';
 import { episodeCount, episodeInfo } from '@/lib/episodes';
 import { episodeDataFor, type EpisodeData } from '@/lib/episode-data';
+import { episodeName as epName } from '@/lib/episode-name';
 
 /** Итог объявлен источником (для строки «следующая серия ожидается»). */
 const episodeInfoTotal = (t: Title) => episodeInfo(t).total;
 import { EpisodeGuideRows, type EpisodeGuideRow } from './EpisodeGuideRows';
 
 const MSK = 'Europe/Moscow';
-
-/** Название серии: реальное из источника (таблица `episodes`), иначе русское «Серия N».
-    Раньше везде было «Episode N» — англицизм без данных (ТЗ 1.3). */
-function epName(names: Record<string, string> | undefined, ep: number): string {
-  const real = names ? (names[String(ep)] ?? names[ep as unknown as string]) : undefined;
-  return real && real.trim() ? real.trim() : `Серия ${ep}`;
-}
 
 /**
  * График выхода серий под плеером (ТЗ 2.4): № серии, название, дата и время МСК, статус.
