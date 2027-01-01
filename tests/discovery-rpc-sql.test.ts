@@ -2,8 +2,10 @@
  * AniNova Discovery — SQL RPC layer (architecture B) against real PostgreSQL.
  *
  * Level of evidence: LOCAL_INTEGRATION (real PostgreSQL via PGlite, full
- * migration chain, real anon/authenticated/service_role roles, the 12
- * SECURITY DEFINER RPCs and their grants). NOT Supabase / PostgREST / HTTP.
+ * migration chain, real anon/authenticated/service_role roles, the 14
+ * SECURITY DEFINER RPCs — 12 ingestion RPCs exposed through createDiscoveryRpc
+ * plus the 2 W5.2 re-key RPCs called by direct SQL — and their grants).
+ * NOT Supabase / PostgREST / HTTP.
  *
  * A minimal supabase-js stand-in translates named RPC arguments
  * (p_x => $n::type) into parameterised SQL, so scripts/discovery/rpc.mjs and
@@ -165,6 +167,7 @@ const RPC_NAMES = [
   "discovery_rpc_search_state_get", "discovery_rpc_search_state_save",
   "discovery_rpc_source_get", "discovery_rpc_works_create",
   "discovery_rpc_works_find", "discovery_rpc_works_merge",
+  "discovery_rpc_works_rekey_legacy_anilist", "discovery_rpc_works_rekey_rollback_legacy_anilist",
   "discovery_rpc_works_resolve", "discovery_rpc_works_touch",
 ];
 const HELPER_NAMES = ["discovery_rpc_assert_caller", "discovery_rpc_assert_source_approved"];
@@ -258,7 +261,7 @@ describe("architecture B: caller guard, grants and fail-closed RPC access", () =
     await serviceClaims();
   });
 
-  it("grant matrix: exactly the 12 RPCs are executable by service_role; anon/authenticated get none; helpers are not RPCs", async () => {
+  it("grant matrix: exactly the 14 RPCs (12 ingestion + 2 W5.2 re-key) are executable by service_role; anon/authenticated get none; helpers are not RPCs", async () => {
     const grants = await rows(
       "select p.proname, has_function_privilege('anon', p.oid, 'execute') as anon_exec, " +
       "has_function_privilege('authenticated', p.oid, 'execute') as auth_exec, " +
