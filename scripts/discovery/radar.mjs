@@ -1,12 +1,29 @@
 import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { allocateGroupLimits, buildWikidataQuery, DISCOVERY_GROUPS, fetchWikidataPage } from "./wikidata.mjs";
+import { buildAniListQuery, fetchAniListPage, normalizeAniListCandidate } from "./anilist.mjs";
+import { findDuplicate, deduplicateCandidates } from "./dedup.mjs";
+import {
+  createDiscoveryRpc,
+  createObservations,
+  createRun,
+  createWorks,
+  findObservations,
+  findWorks,
+  getSourceRow,
+  loadSearchState as loadSearchStateRpc,
+  saveSearchState as saveSearchStateRpc,
+  touchWorks,
+  updateRun as updateRunRpc,
+} from "./rpc.mjs";
 
 const PROJECT_REF = "lbuqkcwlvqfyfzwgokdu";
 const SOURCE_KEY = "wikidata";
 const PAGE_SIZE = 100;
 const RUN_BUDGET_MS = 14 * 60 * 1000;
 const USER_AGENT = "AniNovaRadar/1.0 (https://github.com/Artem6353/anistream)";
+const SEARCH_STATE_NEXT_ACTION = "Continue the per-domain Wikidata QID cursors; corroborate candidates with primary sources; do not infer RU availability, rights, chapters, or reader eligibility.";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function argValue(name, fallback) {
@@ -76,11 +93,10 @@ function toObservation(candidate, workId, observedAt) {
     payload_hash: sha256(payload), observed_payload: payload, observed_at: observedAt,
   };
 }
-async function requireApprovedSource(db) {
-  const { data, error } = await db.from("sources")
-    .select("source_key,terms_review_status,metadata_allowed,language_availability_allowed,direct_api_allowed")
-    .eq("source_key", SOURCE_KEY).limit(1).maybeSingle();
-  if (error) throw new Error("Cannot verify discovery source permissions: " + error.message);
+// `call` below is the function returned by createDiscoveryRpc(supabase): every
+// database operation goes through public.discovery_rpc_* (see ./rpc.mjs).
+async function requireApprovedSource(call) {
+  const data = await getSourceRow(call, SOURCE_KEY);
   if (!data || data.terms_review_status !== "approved" || data.metadata_allowed !== true || data.direct_api_allowed !== true) {
     throw new Error("Wikidata is not approved for metadata discovery in discovery.sources; stopped before external requests.");
   }
@@ -88,56 +104,38 @@ async function requireApprovedSource(db) {
     throw new Error("Wikidata must not assert language availability; disable language_availability_allowed before running.");
   }
 }
-async function loadSearchState(db) {
-  const { data, error } = await db.from("search_state")
-    .select("id,cursor,attempts")
-    .eq("scope_type", "global").is("scope_id", null).eq("source_key", SOURCE_KEY)
-    .order("updated_at", { ascending: false }).limit(1).maybeSingle();
-  if (error) throw new Error("Cannot load discovery checkpoint: " + error.message);
-  return data ?? null;
+async function loadSearchState(call) {
+  return loadSearchStateRpc(call, SOURCE_KEY);
 }
-async function saveSearchState(db, state, cursor, status, errorMessage = null, attempts = null) {
-  const now = new Date();
-  const row = {
-    scope_type: "global", scope_id: null, source_key: SOURCE_KEY,
-    coverage_status: status, cursor,
-    attempts: attempts ?? Number(state?.attempts || 0),
-    last_checked_at: now.toISOString(),
-    next_check_at: new Date(now.getTime() + 6 * 60 * 60 * 1000).toISOString(),
-    last_error: errorMessage ? String(errorMessage).slice(0, 500) : null,
-    next_action: "Continue the per-domain Wikidata QID cursors; corroborate candidates with primary sources; do not infer RU availability, rights, chapters, or reader eligibility.",
-    updated_at: now.toISOString(),
-  };
-  const query = state?.id
-    ? db.from("search_state").update(row).eq("id", state.id).select("id,attempts").single()
-    : db.from("search_state").insert(row).select("id,attempts").single();
-  const { data, error } = await query;
-  if (error) throw new Error("Cannot persist discovery checkpoint: " + error.message);
-  return data;
+/**
+ * @param {unknown} call
+ * @param {{ id?: string, attempts?: number, cursor?: Record<string, unknown> } | null} state
+ * @param {Record<string, unknown>} cursor
+ * @param {string} status
+ * @param {string | null} [errorMessage]
+ * @param {number | null} [attempts]
+ */
+async function saveSearchState(call, state, cursor, status, errorMessage = null, attempts = null) {
+  return saveSearchStateRpc(call, SOURCE_KEY, state, cursor, status, errorMessage, attempts, SEARCH_STATE_NEXT_ACTION);
 }
-async function persistCandidateBatch(db, candidates, observedAt) {
+async function persistCandidateBatch(call, candidates, observedAt) {
   const rawUnique = [...new Map(candidates.map((row) => [row.qid, row])).values()];
   const valid = rawUnique.filter((row) => row.titlePrimary);
   if (!valid.length) return { created: 0, updated: 0, duplicates: 0, invalid: rawUnique.length };
 
   const keys = valid.map((row) => row.canonicalKey);
-  const { data: existingRowsRaw, error: existingError } = await db.from("works").select("id,canonical_key").in("canonical_key", keys);
-  if (existingError) throw new Error("Cannot check discovery duplicates: " + existingError.message);
-  const existingRows = existingRowsRaw ?? [];
+  const existingRows = await findWorks(call, keys);
   const existing = new Map(existingRows.map((row) => [row.canonical_key, row]));
   const newCandidates = valid.filter((row) => !existing.has(row.canonicalKey));
   let insertedRows = [];
   if (newCandidates.length) {
-    const { data, error } = await db.from("works").insert(newCandidates.map(toWorkRow)).select("id,canonical_key");
-    if (error) throw new Error("Cannot insert discovery candidates: " + error.message);
-    insertedRows = data ?? [];
+    insertedRows = await createWorks(call, SOURCE_KEY, newCandidates.map(toWorkRow));
   }
   const workIds = new Map(existingRows.map((row) => [row.canonical_key, row.id]));
   for (const row of insertedRows) workIds.set(row.canonical_key, row.id);
 
   if (existingRows.length) {
-    const { error } = await db.from("works").update({ last_seen_at: observedAt, updated_at: observedAt }).in("id", existingRows.map((row) => row.id));
-    if (error) throw new Error("Cannot refresh discovery last-seen markers: " + error.message);
+    await touchWorks(call, existingRows.map((row) => row.id), observedAt);
   }
 
   const observationRows = valid.map((candidate) => toObservation(candidate, workIds.get(candidate.canonicalKey), observedAt))
@@ -145,14 +143,12 @@ async function persistCandidateBatch(db, candidates, observedAt) {
   const hashes = observationRows.map((row) => row.payload_hash);
   let existingHashes = new Set();
   if (hashes.length) {
-    const { data, error } = await db.from("observations").select("payload_hash").eq("source_key", SOURCE_KEY).in("payload_hash", hashes);
-    if (error) throw new Error("Cannot check discovery observations: " + error.message);
-    existingHashes = new Set((data ?? []).map((row) => row.payload_hash));
+    const found = await findObservations(call, SOURCE_KEY, hashes);
+    existingHashes = new Set(found.map((row) => row.payload_hash));
   }
   const newObservations = observationRows.filter((row) => !existingHashes.has(row.payload_hash));
   if (newObservations.length) {
-    const { error } = await db.from("observations").insert(newObservations);
-    if (error) throw new Error("Cannot persist discovery observations: " + error.message);
+    await createObservations(call, SOURCE_KEY, newObservations);
   }
   const existingKeys = new Set(existingRows.map((row) => row.canonical_key));
   const updated = newObservations.filter((row) => existingKeys.has("wikidata:" + row.source_item_key)).length;
@@ -163,20 +159,36 @@ async function persistCandidateBatch(db, candidates, observedAt) {
     invalid: candidates.length - valid.length,
   };
 }
-async function updateRun(db, runId, values) {
-  const { error } = await db.from("runs").update(values).eq("id", runId);
-  if (error) throw new Error("Cannot update discovery run: " + error.message);
+async function updateRun(call, runId, values) {
+  await updateRunRpc(call, runId, values);
 }
 
 async function runRadar() {
   const limit = getLimit();
   const allocations = allocateGroupLimits(limit);
+  // Split multi-type groups into individual type queries for Wikidata resilience.
+  // Each type gets its own cursor key to avoid one heavy query blocking others.
+  const TASKS = [
+    { group: "anime", types: [["Q1107", "anime"]], cursorKey: "anime" },
+    { group: "comics", types: [["Q8274", "manga"]], cursorKey: "comics:manga:Q8274" },
+    { group: "comics", types: [["Q21198342", "manga"]], cursorKey: "comics:manga:Q21198342" },
+    { group: "comics", types: [["Q562214", "manhwa"]], cursorKey: "comics:manhwa" },
+    { group: "comics", types: [["Q754669", "manhua"]], cursorKey: "comics:manhua:Q754669" },
+    { group: "comics", types: [["Q137637896", "manhua"]], cursorKey: "comics:manhua:Q137637896" },
+    { group: "comics", types: [["Q7978994", "webtoon"]], cursorKey: "comics:webtoon" },
+    { group: "comics", types: [["Q14406742", "comic"]], cursorKey: "comics:comic" },
+    { group: "novels", types: [["Q8261", "novel"]], cursorKey: "novels:novel:Q8261" },
+    { group: "novels", types: [["Q1667921", "novel"]], cursorKey: "novels:novel:Q1667921" },
+    { group: "novels", types: [["Q747381", "light_novel"]], cursorKey: "novels:light_novel" },
+    { group: "novels", types: [["Q2552040", "web_novel"]], cursorKey: "novels:web_novel" },
+  ];
   const config = getConfig();
   const supabase = createClient(config.url, config.key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     global: { headers: { "X-AniNova-Discovery": "metadata-only" } },
   });
-  const db = supabase.schema("discovery");
+  // Architecture B: discovery.* is reached only through public.discovery_rpc_*.
+  const db = createDiscoveryRpc(supabase);
 
   await requireApprovedSource(db);
   let state = await loadSearchState(db);
@@ -185,29 +197,28 @@ async function runRadar() {
   state = await saveSearchState(db, state, cursor, "partial", null, attempts);
 
   const requestBudget = Object.values(allocations).reduce((sum, value) => sum + Math.ceil(value / PAGE_SIZE) * 3, 0);
-  const { data: runRow, error: runError } = await db.from("runs").insert({
-    domain: "all", status: "running", request_budget: requestBudget, requests_used: 0, records_seen: 0,
-    franchises_created: 0, works_created: 0, installments_created: 0,
-    duplicates_skipped: 0, sources_blocked: 0, rate_limited: 0,
-    checkpoint: { source: SOURCE_KEY, phase: "started", cursors: cursor, target: limit },
-  }).select("id").single();
-  if (runError || !runRow?.id) throw new Error("Cannot create discovery run: " + (runError?.message || "missing run id"));
+  const runId = await createRun(db, SOURCE_KEY, requestBudget, {
+    source: SOURCE_KEY, phase: "started", cursors: cursor, target: limit,
+  });
 
   const deadlineMs = Date.now() + RUN_BUDGET_MS;
   const stats = { recordsSeen: 0, worksCreated: 0, worksUpdated: 0, duplicatesSkipped: 0, invalidCandidates: 0,
     requestsUsed: 0, rateLimited: 0, groupCounts: {}, errors: [] };
 
   try {
-    for (const group of DISCOVERY_GROUPS) {
-      let remaining = allocations[group];
+    for (const task of TASKS) {
+      const group = task.group;
+      const cursorKey = task.cursorKey;
+      if (stats.recordsSeen > 0) await sleep(15_000);
+      let remaining = Math.ceil(allocations[group] / TASKS.filter(t => t.group === group).length);
       let groupSeen = 0;
       while (remaining > 0) {
         if (Date.now() >= deadlineMs) {
-          stats.errors.push(group + ": discovery run deadline reached; resume from checkpoint.");
+          stats.errors.push(cursorKey + ": discovery run deadline reached; resume from checkpoint.");
           break;
         }
         const pageLimit = Math.min(PAGE_SIZE, remaining);
-        const query = buildWikidataQuery({ group, afterQid: cursor[group] ?? null, limit: pageLimit });
+        const query = buildWikidataQuery({ group, types: task.types, afterQid: cursor[cursorKey] ?? null, limit: pageLimit });
         let candidates;
         try {
           candidates = await fetchWikidataPage({
@@ -215,14 +226,14 @@ async function runRadar() {
             onRequest: () => { stats.requestsUsed += 1; },
             onRetry: ({ status, reason }) => {
               if (status === 429) stats.rateLimited += 1;
-              console.warn(`Wikidata retry (${group}): ${reason}${status ? " HTTP " + status : ""}`);
+              console.warn(`Wikidata retry (${cursorKey}): ${reason}${status ? " HTTP " + status : ""}`);
             },
           });
         } catch (error) {
-          stats.errors.push(group + ": " + (error instanceof Error ? error.message : String(error)));
+          stats.errors.push(cursorKey + ": " + (error instanceof Error ? error.message : String(error)));
           break;
         }
-        if (!candidates.length) { cursor[group] = null; break; }
+        if (!candidates.length) { cursor[cursorKey] = null; break; }
 
         const page = [...new Map(candidates.map((row) => [row.qid, row])).values()];
         const persisted = await persistCandidateBatch(db, page, new Date().toISOString());
@@ -233,10 +244,10 @@ async function runRadar() {
         stats.invalidCandidates += persisted.invalid;
         groupSeen += page.length;
         remaining -= page.length;
-        cursor[group] = page.at(-1)?.qid ?? cursor[group] ?? null;
+        cursor[cursorKey] = page.at(-1)?.qid ?? cursor[cursorKey] ?? null;
 
         state = await saveSearchState(db, state, cursor, "partial", null, attempts);
-        await updateRun(db, runRow.id, {
+        await updateRun(db, runId, {
           requests_used: stats.requestsUsed, records_seen: stats.recordsSeen, works_created: stats.worksCreated,
           duplicates_skipped: stats.duplicatesSkipped, rate_limited: stats.rateLimited,
           checkpoint: {
@@ -247,10 +258,71 @@ async function runRadar() {
           },
         });
 
-        if (page.length < pageLimit) { cursor[group] = null; break; }
-        if (remaining > 0) await sleep(2_000);
+        if (page.length < pageLimit) { cursor[cursorKey] = null; break; }
+        if (remaining > 0) await sleep(5_000);
       }
-      stats.groupCounts[group] = groupSeen;
+      stats.groupCounts[cursorKey] = groupSeen;
+    }
+
+
+    // === AniList phase (multi-source) ===
+    const anilistMediaTypes = ['anime', 'manga'];
+    for (const mt of anilistMediaTypes) {
+      if (Date.now() >= deadlineMs) {
+        stats.errors.push('anilist:' + mt + ': discovery run deadline reached.');
+        break;
+      }
+      const cursorKey = 'anilist:' + mt;
+      let page = 1;
+      let hasMore = true;
+      let groupSeen = 0;
+      while (hasMore && groupSeen < 50) {
+        if (Date.now() >= deadlineMs) break;
+        try {
+          const result = await fetchAniListPage({ mediaType: mt, page, perPage: 50 });
+          if (!result.items.length) break;
+
+          const candidates = result.items
+            .map(item => normalizeAniListCandidate(item, mt))
+            .filter(Boolean);
+
+          const keys = candidates.map(c => c.canonicalKey);
+          const existingRows = await findWorks(db, keys);
+          const existingKeySet = new Set(existingRows.map(r => r.canonical_key));
+          const newCandidates = candidates.filter(c => !existingKeySet.has(c.canonicalKey));
+
+          if (newCandidates.length) {
+            await createWorks(db, 'anilist', newCandidates.map(c => ({
+              canonical_key: c.canonicalKey,
+              media_type: c.mediaType,
+              part_kind: 'main',
+              title_primary: c.titlePrimary,
+              title_original: c.titleOriginal,
+              title_ru: c.titleRu,
+              title_en: c.titleEn,
+              release_status: 'unknown',
+              metadata_status: 'needs_review',
+              publication_review_status: 'pending_review',
+              source_key: 'anilist',
+              source_url: c.sourceUrl,
+              confidence: 0.7,
+              metadata: c.metadata,
+            })));
+            stats.worksCreated += newCandidates.length;
+          }
+
+          stats.recordsSeen += candidates.length;
+          stats.duplicatesSkipped += (candidates.length - newCandidates.length);
+          groupSeen += candidates.length;
+          hasMore = result.hasNextPage && groupSeen < 50;
+          page++;
+          await new Promise(r => setTimeout(r, 1000));
+        } catch (error) {
+          stats.errors.push('anilist:' + mt + ': ' + (error instanceof Error ? error.message : String(error)));
+          break;
+        }
+      }
+      stats.groupCounts[cursorKey] = groupSeen;
     }
 
     const status = stats.errors.length ? "partial" : "completed";
@@ -262,7 +334,7 @@ async function runRadar() {
       ru_availability_checked: false, rights_checked: false, public_catalog_written: false,
     };
     state = await saveSearchState(db, state, cursor, "partial", stats.errors.join("; ") || null, attempts);
-    await updateRun(db, runRow.id, {
+    await updateRun(db, runId, {
       status, finished_at: new Date().toISOString(), requests_used: stats.requestsUsed,
       records_seen: stats.recordsSeen, works_created: stats.worksCreated,
       duplicates_skipped: stats.duplicatesSkipped, rate_limited: stats.rateLimited,
@@ -285,7 +357,7 @@ async function runRadar() {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await saveSearchState(db, state, cursor, "partial", message, attempts).catch(() => {});
-    await updateRun(db, runRow.id, {
+    await updateRun(db, runId, {
       status: "failed", finished_at: new Date().toISOString(), requests_used: stats.requestsUsed,
       records_seen: stats.recordsSeen, works_created: stats.worksCreated,
       duplicates_skipped: stats.duplicatesSkipped, rate_limited: stats.rateLimited,
@@ -295,7 +367,25 @@ async function runRadar() {
     throw error;
   }
 }
-runRadar().catch((error) => {
-  console.error("AniNova Radar failed:", error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+export {
+  cleanText,
+  getConfig,
+  getLimit,
+  loadSearchState,
+  persistCandidateBatch,
+  requireApprovedSource,
+  runRadar,
+  saveSearchState,
+  toObservation,
+  toWorkRow,
+  updateRun,
+};
+
+// Run only when executed directly (`node scripts/discovery/radar.mjs`), not when
+// imported by tests.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runRadar().catch((error) => {
+    console.error("AniNova Radar failed:", error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}

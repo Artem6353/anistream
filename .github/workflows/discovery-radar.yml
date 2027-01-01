@@ -1,7 +1,7 @@
 name: AniNova Discovery Radar
 
 on:
-  # Автоматический cron отключён до успешного preflight (PGRST106); включать только после PASS.
+  # Автоматический cron отключён до успешного RPC preflight (architecture B: public.discovery_rpc_*); включать только после PASS.
   workflow_dispatch:
     inputs:
       limit:
