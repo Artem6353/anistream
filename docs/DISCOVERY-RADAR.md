@@ -63,4 +63,40 @@ npm test -- tests/discovery-rpc.test.ts tests/discovery-radar.test.ts
 
 Preflight (`scripts/discovery/preflight.mjs`, workflow `discovery-staging-preflight.yml`) performs a single read-only `POST /rest/v1/rpc/discovery_rpc_source_get` with the staging service key and requires exactly one `wikidata` row in the metadata-only approved state. The radar runs the same check before any write and before any external Wikidata request; a failed preflight aborts the run.
 
+<<<<<<< HEAD
 The radar's GitHub workflow (`discovery-radar.yml`) is manual-only (`workflow_dispatch`) until preflight passes on staging; its automatic six-hour cron stays disabled until then. It never invokes a deployment, host health check, or public-catalog mutation. Writes remain metadata-only: new works enter as `publication_review_status = pending_review`, `metadata_status = needs_review`, `release_status = unknown`.
+=======
+The radar's GitHub workflow (`discovery-radar.yml`) is manual-only (`workflow_dispatch`) until preflight passes on staging; its automatic six-hour cron stays disabled until then. It never invokes a deployment, host health check, or public-catalog mutation. Writes remain metadata-only: new works enter as `publication_review_status = pending_review`, `metadata_status = needs_review`, `release_status = unknown` (or the AniList status mapping).
+
+## Tests and evidence levels
+
+- `tests/discovery-dedup.test.ts` — pure unit tests of identity derivation, decision levels, merge patch, fixed point and in-batch dedupe (UNIT).
+- `tests/discovery-radar.test.ts` — Wikidata query builder (including the two live WDQS constraints), parsing, retry/budget behaviour, AniList adapter (UNIT).
+- `tests/discovery-rpc.test.ts` — RPC wrapper, fail-closed behaviour and radar pipeline over an in-memory stub (UNIT).
+- `tests/discovery-migration-order.test.ts` — migration numbering, candidate mirror bytes, rollback presence (STATIC).
+- `tests/discovery-rpc-sql.test.ts` — the 14 SECURITY DEFINER RPCs (12 ingestion RPCs exposed through `createDiscoveryRpc` + the 2 W5.2 re-key RPCs called by direct SQL), roles/grants and `persistCandidateBatch` end-to-end against **real PostgreSQL** via PGlite with the full migration chain (LOCAL_INTEGRATION: real SQL functions and roles, but no Supabase/PostgREST/HTTP layer and no staging data).
+- `tests/discovery-rekey.test.ts` — W5.2 planner and CLI unit tests: statuses, manifest determinism/hash, verify/tamper detection, duplicate/dependency checks, rollback plan, RPC payloads (UNIT + spawned CLI).
+- `tests/discovery-rekey-sql.test.ts` — W5.2 re-key against **real PostgreSQL** (PGlite): caller guard, grants/RLS of the audit table, atomic 100-work re-key and rollback, audit rows, idempotency, conflicts (23505/23503/55000/22023) and Radar Scenarios A–G (LOCAL_INTEGRATION).
+
+None of these is staging evidence: staging validation (applying migrations, dry-run, canary, batch, re-run idempotency, counts) is tracked separately and is only recorded as STAGING_LIVE after it actually ran on `lbuqkcwlvqfyfzwgokdu`.
+
+
+## Legacy `anilist:<id>` works — manual review only
+
+The 2026-12-30 staging run created 100 AniList works with the legacy canonical key `anilist:<id>` (50 anime, 50 manga, no `external_ids`, no `dedup_review`). The current adapter emits `anilist:<anime|manga>:<id>`, so these rows never match a new candidate by canonical key. They were NOT auto-merged or re-keyed.
+
+- `scripts/discovery/legacy-anilist-review.mjs` — pure read-only planner: classifies legacy works as `manual-rekey-review` (proposed typed key), `manual-merge-review` (only when a typed work with the same family and id already exists) or `manual-review` (media_type is neither anime nor manga). Identity comes only from the canonical key, typed external IDs and `public.titles.anilist_id` — never from titles. Every item carries `auto_merge: false`, a rollback string, `requires_backup` and `requires_owner_approval`.
+- `scripts/discovery/legacy-anilist-review-cli.mjs --snapshot=<json> --out=<json> [--md=<md>]` — writes the JSON/Markdown review plan from a SELECT-only snapshot; no network calls and no database writes.
+- Snapshot result (2027-01-01): 100 legacy works, 0 typed duplicates, 50 catalog matches by `anilist_id`, all 100 `manual-rekey-review`. Applying the plan is an owner-approved forward migration after a fresh backup + PITR/restore rehearsal.
+
+## W5.2 legacy AniList re-key package (prepared, not applied)
+
+The manual review plan was turned into an executable, audited package (code commit `5f1eddc`):
+
+- Migration `supabase/migrations/20261232000000_discovery_works_rekey.sql`: audit table `discovery.works_canonical_key_history` (RLS, service_role only) + `discovery_rpc_works_rekey_legacy_anilist(jsonb, text)` and `discovery_rpc_works_rekey_rollback_legacy_anilist(jsonb, text)` (SECURITY DEFINER, pinned `search_path`, EXECUTE only for service_role, one atomic transaction per batch, 1..100 items). Rollback file drops only the two functions. The 12-name ingestion allow-list in `scripts/discovery/rpc.mjs` is unchanged.
+- Planner `scripts/discovery/legacy-anilist-rekey.mjs` + `-cli.mjs` (read-only; `--plan`, `--verify`, `--manifest`, `--check-duplicates`, `--check-dependencies`, `--rollback-plan`, `--validate-snapshot`; no network, no database access).
+- Manifest `_local-work/w5-legacy-anilist-rekey-manifest.json`/`.md`: 100 records, all `READY`, `expected_updated_count 100`, source snapshot SHA-256 `25bb5460…7b78`, `update_scope ["canonical_key"]`, `auto_merge false`, `requiresBackup true`, `requiresOwnerApproval true`. `--verify` matches the evidence; rollback plan covers 100 items.
+- Radar behaviour is proven in PGlite (Scenarios A–G in `tests/discovery-rekey-sql.test.ts`): before re-key a typed candidate creates a duplicate, after re-key it is an exact merge; same title with a different AniList id is `strong` and never merges; rollback restores the duplicate problem.
+- Details: `docs/DISCOVERY_LEGACY_ANILIST_RECONCILIATION.md` and `docs/DISCOVERY_CANONICAL_KEY_DEPENDENCY_AUDIT.md`.
+- **Not applied:** staging `lbuqkcwlvqfyfzwgokdu` has 0 changes; apply is BLOCKED until fresh backup + restore rehearsal/PITR and explicit owner approval.
+>>>>>>> 8209111 (docs(discovery): W5.2 re-key reconciliation package, dependency audit, risk register)
