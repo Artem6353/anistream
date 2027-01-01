@@ -127,3 +127,12 @@ The radar's GitHub workflow (`discovery-radar.yml`) is manual-only (`workflow_di
 - `tests/discovery-rpc-sql.test.ts` — the 12 RPCs, roles/grants and `persistCandidateBatch` end-to-end against **real PostgreSQL** via PGlite with the full migration chain (LOCAL_INTEGRATION: real SQL functions and roles, but no Supabase/PostgREST/HTTP layer and no staging data).
 
 None of these is staging evidence: staging validation (applying migrations, dry-run, canary, batch, re-run idempotency, counts) is tracked separately and is only recorded as STAGING_LIVE after it actually ran on `lbuqkcwlvqfyfzwgokdu`.
+
+
+## Legacy `anilist:<id>` works — manual review only
+
+The 2026-12-30 staging run created 100 AniList works with the legacy canonical key `anilist:<id>` (50 anime, 50 manga, no `external_ids`, no `dedup_review`). The current adapter emits `anilist:<anime|manga>:<id>`, so these rows never match a new candidate by canonical key. They were NOT auto-merged or re-keyed.
+
+- `scripts/discovery/legacy-anilist-review.mjs` — pure read-only planner: classifies legacy works as `manual-rekey-review` (proposed typed key), `manual-merge-review` (only when a typed work with the same family and id already exists) or `manual-review` (media_type is neither anime nor manga). Identity comes only from the canonical key, typed external IDs and `public.titles.anilist_id` — never from titles. Every item carries `auto_merge: false`, a rollback string, `requires_backup` and `requires_owner_approval`.
+- `scripts/discovery/legacy-anilist-review-cli.mjs --snapshot=<json> --out=<json> [--md=<md>]` — writes the JSON/Markdown review plan from a SELECT-only snapshot; no network calls and no database writes.
+- Snapshot result (2027-01-01): 100 legacy works, 0 typed duplicates, 50 catalog matches by `anilist_id`, all 100 `manual-rekey-review`. Applying the plan is an owner-approved forward migration after a fresh backup + PITR/restore rehearsal.

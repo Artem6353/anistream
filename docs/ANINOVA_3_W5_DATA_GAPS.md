@@ -203,3 +203,62 @@
 | 8687 (doraemon-2005) | 50    | true        | 1015        | 2028-04-15T08:00:00Z | да — staging: №1015, 2028-04-15 08:00Z |
 
 Вывод: даты 2028–2029 — не ошибка парсинга и не выдумка синка, а фактические будущие эпизоды из расписания AniList для длинных weekly-тайтлов; в UI они не показываются как вышедшие (фильтр `aired_at <= now()` в `episode_progress`/`airing_progress` и `episodeInfo()`).
+
+
+## 8. W4 каталог: UI-фикс year=0, dry-run план и новая группа `episodes_total < released` (2027-01-01, read-only)
+
+Код (мастер-промпт 01.01.2027, ветка `integration/aninova-full-stack-2026-12`):
+
+- `lib/text.ts` — новый `formatYear(year)`: `0` / отрицательный / `NaN` / `null` → `''` («год неизвестен»), а не «0». Применён в `app/top/page.tsx`, `components/anime/PosterCard.tsx`, `PosterRow.tsx`, `MetaBadges.tsx`, `WatchOrderList.tsx`, `components/layout/CommandPalette.tsx`, `app/anime/[slug]/opengraph-image.tsx`. `titleWithYear` и `EpisodeGuide` уже guard'или 0; `SearchForm` использует `s.year ? …`. Тесты: `tests/format-year.test.ts` (5/5).
+- `scripts/lib/w4-gaps.mjs` (+ `.d.mts`) и CLI `scripts/w4-gaps-dryrun.mjs` — READ-ONLY план пробелов данных (GET-only REST с Range-пагинацией или `--catalog/--fixture`). План помечен `readOnly:true, appliesWrites:false`; ничего не пишет в БД. Тесты: `tests/w4-gaps.test.ts` (8/8).
+
+Прогон против staging (anon key, только GET; `_local-work/w4-gaps-dryrun-staging.json`, 8033 тайтла, 175 `anime_id` с эпизодными строками):
+
+| Группа | Кол-во | Действие |
+|---|---|---|
+| `year=0 / null` | 972 | manual-review: год не угадывается (не текущий год) |
+| ongoing `episodes_released>0`, 0 строк | 41 | повторный запуск sync эпизодов (AniList airingSchedules) |
+| строк меньше `episodes_released` | 39 | backfill истории из источника |
+| `episodes_total < episodes_released` (новая группа) | 10 | предложено `episodes_total = null` («неизвестно»), `before` и rollback в плане |
+| строк больше `episodes_released` | 69 | не в плане: будущие аниме-эпизоды (by design, см. §7) |
+
+Новая группа `episodes_total < episodes_released` (противоречие источников; применяется только после fresh backup + restore rehearsal/PITR и owner approval):
+
+| # | anime_id | slug | `episodes_total` | `episodes_released` | Предложение | Rollback |
+|---|---|---|---|---|---|---|
+| 1 | 101184 | `fate-grand-order-cms` | 24 | 27 | `episodes_total=null` | вернуть 24 |
+| 2 | 150580 | `yichan-xiao-heshang` | 24 | 389 | `episodes_total=null` | вернуть 24 |
+| 3 | 155323 | `wangu-xie-di` | 20 | 39 | `episodes_total=null` | вернуть 20 |
+| 4 | 179916 | `ling-wu-dalu` | 24 | 245 | `episodes_total=null` | вернуть 24 |
+| 5 | 185720 | `wan-jie-du-zun-3` | 224 | 238 | `episodes_total=null` | вернуть 224 |
+| 6 | 196613 | `dou-po-cangqiong-nian-fan-4` | 62 | 219 | `episodes_total=null` | вернуть 62 |
+| 7 | 206270 | `cang-yuan-tu-3` | 24 | 40 | `episodes_total=null` | вернуть 24 |
+| 8 | 206282 | `wangu-zhizun-li-yunxiao-zhuan` | 24 | 34 | `episodes_total=null` | вернуть 24 |
+| 9 | 212308 | `pan-no-akachan-tv` | 24 | 26 | `episodes_total=null` | вернуть 24 |
+| 10 | 212969 | `dongda-gao-wu-xueyuan` | 24 | 25 | `episodes_total=null` | вернуть 24 |
+
+Staging write не выполнялся: dry-run только читает; применение — отдельный owner-approved шаг после backup/PITR.
+
+## 9. W5 Discovery: legacy `anilist:<id>` works — read-only manual review (2027-01-01)
+
+Read-only SELECT через Management API `database/query` (staging `lbuqkcwlvqfyfzwgokdu`):
+
+- `discovery.works`: всего 1597; `wikidata:%` 865; legacy `anilist:<id>` **100** (50 anime, 50 manga); typed-зависимых `anilist:<anime|manga>:<id>` — **0**.
+- Все 100 созданы 2026-12-30 23:24:55–23:25:00Z, `part_kind=main`, `metadata_status=needs_review`, `publication_review_status=pending_review`, `external_ids=null`, `dedup_review=null`, `title_ru=null`; MAL-id нет.
+- С текущим `scripts/discovery/anilist.mjs` (`canonicalKey = "anilist:" + type + ":" + id`) эти работы никогда не совпадут с новой кандидатской записью по canonical key — нужен ручной forward-reconcile.
+- `pickBestDecision`/`matchDecision` в `radar.mjs` для сильных/неоднозначных совпадений создаёт отдельную work с `metadata.dedup_review` и никогда не мержит; `deduplicateCandidates`/`findDuplicate` — экспортируемые/тестируемые helper'ы, в живом Radar-пути используется `matchDecision` + `buildMergePatch`/`mergeCandidateWithWork` (exact only).
+- Планировщик (read-only, без сети и записи): `scripts/discovery/legacy-anilist-review.mjs` (+ `-cli.mjs`), тесты `tests/discovery-legacy-review.test.ts` (12/12). Идентичность берётся только из `canonical_key` / `external_ids` / `public.titles.anilist_id`, никогда из названия.
+
+Результат по снимку staging (`_local-work/w5-legacy-anilist-snapshot.json` → `_local-work/w5-legacy-anilist-review.json` и `.md`):
+
+| Метрика | Значение |
+|---|---|
+| legacy `anilist:<id>` works | 100 (anime 50, manga 50) |
+| typed `anilist:<family>:<id>` works (дубли) | 0 → `manual-merge-review` 0 |
+| `manual-rekey-review` (`anilist:<id>` → `anilist:<family>:<id>`) | 100 |
+| совпали с `public.titles` по `anilist_id` | 50 (напр. Naruto 20, ONE PIECE 21, Bleach 269, Death Note 1535) |
+| нет в `public.titles` | 50 (manga-работы) |
+| с `external_ids` / `dedup_review` | 0 / 0 |
+| `auto_merge` | `false` у всех 100; `requires_backup=true`, `requires_owner_approval=true` |
+
+Предложение для владельца (НЕ выполнялось): после fresh backup + restore rehearsal/PITR — owner-approved forward-reconcile (переименование canonical_key без изменения названий/RU-полей; rollback = вернуть старый ключ из плана). Никакого автоматического merge по названию.
