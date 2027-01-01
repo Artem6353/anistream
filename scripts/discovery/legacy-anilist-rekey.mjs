@@ -20,7 +20,7 @@
  *     only builds request payloads, it never sends them.
  */
 import { createHash } from "node:crypto";
-import { stableStringify } from "./dedup.mjs";
+import { stableStringify } from "../lib/titles-delta.mjs";
 import { parseLegacyAniListKey, parseTypedAniListKey } from "./legacy-anilist-review.mjs";
 
 export const REKEY_PLANNER_VERSION = "w5.2-legacy-anilist-rekey-planner/1";
